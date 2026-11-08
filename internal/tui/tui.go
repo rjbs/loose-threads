@@ -14,6 +14,7 @@ import (
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	xansi "github.com/charmbracelet/x/ansi"
 
 	"github.com/rjbs/loosethreads/internal/editor"
 	"github.com/rjbs/loosethreads/internal/project"
@@ -1147,6 +1148,19 @@ func truncate(s string, width int) string {
 	return lipgloss.NewStyle().MaxWidth(width).Render(s)
 }
 
+// elide shortens s to at most width cells, ending it with an ellipsis if
+// anything was cut.  It is applied to a thread's title before styling, so
+// that the id after it is never pushed off the row.
+func elide(s string, width int) string {
+	if lipgloss.Width(s) <= width {
+		return s
+	}
+	if width < 1 {
+		return ""
+	}
+	return xansi.Truncate(s, width, "…")
+}
+
 // Items and delegates.
 
 type threadItem struct{ t *thread.Thread }
@@ -1180,8 +1194,10 @@ func (d threadDelegate) Render(w io.Writer, l list.Model, index int, item list.I
 		cursor = th.CursorStyle.Render(th.Cursor)
 	}
 
-	title := t.Title()
+	width := l.Width()
 	meta := "  " + thread.Suffix(t.ID)
+	prefix := lipgloss.Width(cursor) + lipgloss.Width(glyph) + 1
+	title := elide(t.Title(), width-prefix-lipgloss.Width(meta))
 	var line string
 	switch {
 	case !t.IsOpen():
@@ -1192,8 +1208,6 @@ func (d threadDelegate) Render(w io.Writer, l list.Model, index int, item list.I
 		line = th.Normal.Render(title) + th.Meta.Render(meta)
 	}
 	line = cursor + glyph + " " + line
-
-	width := l.Width()
 	line = truncate(line, width)
 	if sel && th.FullRow {
 		line = th.RowBackground.Width(width).Render(line)
