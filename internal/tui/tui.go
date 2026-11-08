@@ -14,7 +14,9 @@ import (
 	"github.com/charmbracelet/bubbles/list"
 	"github.com/charmbracelet/bubbles/textarea"
 	"github.com/charmbracelet/bubbles/textinput"
+	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/glamour"
 	"github.com/charmbracelet/lipgloss"
 	xansi "github.com/charmbracelet/x/ansi"
 
@@ -43,6 +45,7 @@ type Model struct {
 	threads  []*thread.Thread
 
 	showClosed bool
+	reading    bool // the reader is open; it matters only below minDetailWidth
 	mode       mode
 	addAndEdit bool
 	noteTarget thread.State // the state a modeNote prompt will apply
@@ -86,6 +89,14 @@ type Model struct {
 	input textinput.Model
 	note  textarea.Model // the comment box
 
+	// detail is the detail pane's viewport; detailID is the thread it
+	// last showed, so a change of selection can scroll back to the top.
+	detail   viewport.Model
+	detailID string
+
+	renderers map[int]*glamour.TermRenderer // by wrap width
+	mdCache   map[mdKey]string
+
 	width, height int
 	status        string
 	err           error
@@ -95,7 +106,10 @@ type Model struct {
 }
 
 // SetTheme changes the theme.  Call before Run.
-func (m *Model) SetTheme(t Theme) { m.theme = t }
+func (m *Model) SetTheme(t Theme) {
+	m.theme = t
+	m.resetRendering()
+}
 
 // SetSync gives the browser a way to start a background sync of one
 // collection, or of all when the name is empty.  Call before Run.
@@ -107,6 +121,8 @@ func (m *Model) SetSync(f func(collection string)) { m.sync = f }
 func New(s *store.Store, start string) (*Model, error) {
 	m := &Model{store: s, now: time.Now, sticky: map[string]bool{}, drafts: map[string]string{}}
 	m.theme, _ = LookupTheme(DefaultTheme)
+	m.resetRendering()
+	m.detail = viewport.New(0, 0)
 
 	m.list = list.New(nil, threadDelegate{m}, 0, 0)
 	m.list.SetShowTitle(false)
@@ -380,6 +396,12 @@ type editorDoneMsg struct{ err error }
 
 // Update implements tea.Model.
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	model, cmd := m.update(msg)
+	m.syncDetail()
+	return model, cmd
+}
+
+func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
@@ -427,12 +449,28 @@ func (m *Model) updateThreads(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, updateFiltering(&m.list, msg)
 	}
 
+	if m.detailVisible() && m.scrollDetail(msg.String()) {
+		return m, nil
+	}
+
 	switch msg.String() {
 	case "q", "ctrl+c":
 		return m, tea.Quit
 	case "?":
 		m.mode = modeHelp
 		return m, nil
+	case "enter":
+		if m.width < minDetailWidth {
+			m.reading = true
+			m.layout()
+		}
+		return m, nil
+	case "esc":
+		if m.reading && m.width < minDetailWidth {
+			m.reading = false
+			m.layout()
+			return m, nil
+		}
 	case "r", "ctrl+r":
 		m.err = m.refresh()
 		return m, nil
@@ -490,7 +528,7 @@ func (m *Model) updateThreads(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.input.Prompt = fmt.Sprintf("%s, because: ", noteVerb(m.selected(), m.noteTarget))
 		m.input.Reset()
 		return m, m.input.Focus()
-	case "e", "enter":
+	case "e":
 		if t := m.selected(); t != nil {
 			return m, m.edit(t)
 		}
@@ -903,6 +941,8 @@ func (m *Model) footerHeight() int {
 	return 1
 }
 
+// listWidth is the width of the left pane in the picker and help views.
+// The threads view uses threadPanes.
 func (m *Model) listWidth() int {
 	if m.width >= minDetailWidth {
 		return m.width / 2
@@ -911,7 +951,8 @@ func (m *Model) listWidth() int {
 }
 
 func (m *Model) layout() {
-	w, h := m.listWidth(), m.bodyHeight()-m.warningHeight()
+	w, _ := m.threadPanes()
+	h := m.bodyHeight() - m.warningHeight()
 	if m.theme.Panes {
 		w, h = w-2-m.theme.PanePadding, h-2
 	}
@@ -950,33 +991,49 @@ func (m *Model) View() string {
 		header += th.HeaderMeta.Render("  (showing closed)")
 	}
 
-	listW, bodyH := m.listWidth(), m.bodyHeight()
-	listH := bodyH - m.warningHeight()
-	left := m.listView(m.list)
-	if th.Panes {
-		left = m.box("threads", left, listW, listH, true)
-	}
-	if box := m.warningBox(listW); box != "" {
-		left = lipgloss.JoinVertical(lipgloss.Left, box, left)
-	}
-	body := left
-	if m.width >= minDetailWidth {
-		detailW := m.width - listW - 1
-		var detail string
+	listW, detailW := m.threadPanes()
+	bodyH := m.bodyHeight()
+	var left, detail string
+	if listW > 0 {
+		left = m.listView(m.list)
 		if th.Panes {
-			// Wrap to the frame's interior, not the frame; wrapping at the
-			// outer width and then squeezing produced ragged lines.
-			detail = m.viewDetail(detailW - 2 - th.PanePadding)
-			detail = m.box("detail", detail, detailW, bodyH, false)
-		} else {
-			detail = m.viewDetail(detailW)
+			left = m.box("threads", left, listW, bodyH-m.warningHeight(), true)
 		}
+		if box := m.warningBox(listW); box != "" {
+			left = lipgloss.JoinVertical(lipgloss.Left, box, left)
+		}
+	}
+	if detailW > 0 {
+		// The viewport is sized to the frame's interior (see syncDetail),
+		// not the frame; wrapping at the outer width and then squeezing
+		// produced ragged lines.
+		detail = m.detail.View()
+		if th.Panes {
+			detail = m.box(m.detailTitle(), detail, detailW, bodyH, false)
+		} else {
+			detail = lipgloss.NewStyle().PaddingLeft(1).Render(detail)
+		}
+	}
+	var body string
+	switch {
+	case detailW == 0:
+		body = left
+	case listW == 0:
+		body = detail
+	default:
 		body = lipgloss.JoinHorizontal(lipgloss.Top,
 			lipgloss.NewStyle().Width(listW).Render(left), " ", detail)
 	}
 
-	footer := m.footerKeys("a: add", "A: add+edit", "c: comment", "e: edit", "d/D: done", "x/%: abandon",
-		"m: move", "!: closed", "p/[/]: project", filterHint(m.list), "?: help", "q: quit")
+	keys := []string{"a: add", "A: add+edit", "c: comment", "e: edit", "d/D: done", "x/%: abandon",
+		"m: move", "!: closed", "p/[/]: project", filterHint(m.list), "?: help", "q: quit"}
+	switch {
+	case m.reading && m.width < minDetailWidth:
+		keys = append([]string{"j/k: thread", "↑↓: scroll", "esc: close"}, keys...)
+	case detailW == 0:
+		keys = append([]string{"enter: read"}, keys...)
+	}
+	footer := m.footerKeys(keys...)
 	switch m.mode {
 	case modeAdd:
 		footer = th.Prompt.Render(m.input.View()) + th.Footer.Render("   (enter: save, esc: cancel)")
@@ -1142,45 +1199,16 @@ func (m *Model) frame(header, body, footer string) string {
 	return truncate(header, m.width) + "\n\n" + body + "\n" + truncate(footer, m.width)
 }
 
-func (m *Model) viewDetail(width int) string {
-	t := m.selected()
-	if t == nil {
-		return ""
-	}
-	th := m.theme
-	var b strings.Builder
-	row := func(label, value string) {
-		fmt.Fprintf(&b, "%s %s\n", th.DetailLabel.Render(label), th.DetailBody.Render(value))
-	}
-	row("id:     ", t.ID)
-	row("state:  ", string(t.State))
-	row("created:", t.Created.Format("2006-01-02 15:04"))
-	if t.Closed != nil {
-		row("closed: ", t.Closed.Format("2006-01-02 15:04"))
-	}
-	if t.Origin != "" {
-		row("origin: ", string(t.Origin))
-	}
-	if t.Session != "" {
-		row("session:", t.Session)
-	}
-	b.WriteString("\n")
-	title, rest, _ := strings.Cut(strings.TrimLeft(t.Body, "\n"), "\n")
-	b.WriteString(th.DetailTitle.Render(title))
-	b.WriteString("\n")
-	b.WriteString(th.DetailBody.Render(rest))
-	pad := 1
-	if th.Panes {
-		pad = 0
-	}
-	return lipgloss.NewStyle().Width(width).PaddingLeft(pad).Render(b.String())
-}
-
 // helpSections is the key reference shown by "?".  Each entry is a key
 // (or keys) and what it does; blank keys are section headings.
 var helpSections = [][2]string{
 	{"", "Moving around"},
-	{"j / k, ↓ / ↑", "move"},
+	{"j / k", "move"},
+	{"↓ / ↑", "scroll detail (move, if none shown)"},
+	{"pgdn / pgup, space", "page the detail pane"},
+	{"home / end", "top / bottom of the detail pane"},
+	{"enter", "open the reader (narrow terminals)"},
+	{"esc", "close the reader"},
 	{"g / G", "first / last"},
 	{"/", "filter by title"},
 	{"ctrl-/", "clear the filter"},
@@ -1191,7 +1219,7 @@ var helpSections = [][2]string{
 	{"a", "add a thread"},
 	{"A", "add and open in $EDITOR"},
 	{"c", "add a comment"},
-	{"e, enter", "open in $EDITOR"},
+	{"e", "open in $EDITOR"},
 	{"d", "mark done (again to reopen)"},
 	{"x", "mark abandoned (again to reopen)"},
 	{"D / %", "the same, after asking why"},

@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"fmt"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -95,7 +96,7 @@ func typeText(m *Model, s string) {
 
 func checkView(t *testing.T, name string, m *Model, wantAll []string, wantNone []string) {
 	t.Helper()
-	v := m.View()
+	v := stripANSI(m.View())
 	for _, w := range wantAll {
 		if !strings.Contains(v, w) {
 			t.Errorf("%s: view lacks %q:\n%s", name, w, v)
@@ -327,7 +328,7 @@ func stripANSI(s string) string { return ansi.ReplaceAllString(s, "") }
 func TestEveryThemeFitsTheTerminal(t *testing.T) {
 	long := strings.Repeat("word ", 60)
 	for _, name := range ThemeNames() {
-		for _, width := range []int{80, 100, 141} {
+		for _, width := range []int{60, 80, 100, 141} {
 			m, _ := newModel(t, "/Users/x/proj",
 				fixture{"/Users/x/proj", "A thread with a rather long title that will need truncating " + long, thread.Open},
 				fixture{"/Users/x/proj", "Short", thread.Done},
@@ -348,7 +349,7 @@ func TestEveryThemeFitsTheTerminal(t *testing.T) {
 			if !strings.Contains(view, headerGlyph) {
 				t.Errorf("%s: header lacks the glyph", name)
 			}
-			for _, mode := range []string{"?", "p", "c"} {
+			for _, mode := range []string{"?", "p", "c", "enter"} {
 				press(m, mode)
 				lines := strings.Split(stripANSI(m.View()), "\n")
 				if len(lines) != 20 {
@@ -625,4 +626,112 @@ func TestCommentBox(t *testing.T) {
 	checkView(t, "draft kept", m, []string{"comment kept as a draft", "c: comment"}, []string{"draft text"})
 	press(m, "c")
 	checkView(t, "draft restored", m, []string{"draft text"}, nil)
+}
+
+// setBody replaces the body (after the title line) of the thread with
+// the given title, and reloads m.
+func setBody(t *testing.T, m *Model, s *store.Store, project, title, body string) {
+	t.Helper()
+	p, err := s.LookupProject(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ths, _ := s.Threads(p)
+	for _, th := range ths {
+		if th.Title() == title {
+			th.Body = title + "\n\n" + body
+			if err := s.Save(p, th); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := m.loadThreads(); err != nil {
+		t.Fatal(err)
+	}
+	m.Update(tickMsg{}) // let syncDetail see the new body
+}
+
+// longBody is a body with numbered lines, more than fit in the detail pane.
+func longBody() string {
+	var b strings.Builder
+	for i := 1; i <= 60; i++ {
+		fmt.Fprintf(&b, "line%02d\n\n", i)
+	}
+	return b.String()
+}
+
+func downs(n int) []string {
+	keys := make([]string, n)
+	for i := range keys {
+		keys[i] = "down"
+	}
+	return keys
+}
+
+// checkReader seeds two threads, "First" with a long body and "Second",
+// sizes the terminal to width, presses keys, and checks the view.
+func checkReader(t *testing.T, name string, width int, keys []string, wantAll, wantNone []string) {
+	t.Helper()
+	m, s := newModel(t, projA,
+		fixture{projA, "First", thread.Open},
+		fixture{projA, "Second", thread.Open},
+	)
+	setBody(t, m, s, projA, "First", longBody())
+	m.Update(tea.WindowSizeMsg{Width: width, Height: 30})
+	press(m, keys...)
+	checkView(t, name, m, wantAll, wantNone)
+}
+
+func TestReader(t *testing.T) {
+	// Wide: the detail pane is always there, and the arrows scroll it.
+	checkReader(t, "wide shows detail", 120, nil,
+		[]string{"First", "Second", "line01"}, []string{"enter: read"})
+	checkReader(t, "down scrolls", 120, downs(12),
+		[]string{"line04", "First"}, []string{"line01"})
+	checkReader(t, "end goes to the bottom", 120, []string{"end"},
+		[]string{"line60"}, []string{"line01"})
+	checkReader(t, "home goes back to the top", 120, []string{"end", "home"},
+		[]string{"line01"}, []string{"line60"})
+	checkReader(t, "space pages", 120, []string{" "},
+		nil, []string{"line01"})
+	checkReader(t, "j changes thread", 120, []string{"end", "j"},
+		[]string{"body of Second"}, []string{"line60"})
+	checkReader(t, "and back starts at the top", 120, []string{"end", "j", "k"},
+		[]string{"line01"}, []string{"line60"})
+	checkReader(t, "enter does not edit", 120, []string{"enter"},
+		[]string{"line01"}, nil)
+
+	// Narrow: hidden until enter, then beside the list.
+	checkReader(t, "narrow hides detail", 80, nil,
+		[]string{"First", "Second", "enter: read"}, []string{"line01"})
+	checkReader(t, "narrow down moves the list", 80, []string{"down", "enter"},
+		[]string{"body of Second"}, nil)
+	checkReader(t, "enter opens the reader", 80, []string{"enter"},
+		[]string{"First", "Second", "line01", "esc: close"}, nil)
+	checkReader(t, "down scrolls the reader", 80, append([]string{"enter"}, downs(12)...),
+		[]string{"line04"}, []string{"line01"})
+	checkReader(t, "j/k move with the reader open", 80, []string{"enter", "j"},
+		[]string{"body of Second"}, nil)
+	checkReader(t, "esc closes the reader", 80, []string{"enter", "esc"},
+		[]string{"First", "enter: read"}, []string{"line01"})
+
+	// Very narrow: the reader takes the whole width.
+	checkReader(t, "very narrow reader is full width", 60, []string{"enter"},
+		[]string{"line01", "id:      2026-09-04-"}, []string{"Second"})
+	checkReader(t, "j still changes thread", 60, []string{"enter", "j"},
+		[]string{"body of Second"}, []string{"line01"})
+}
+
+func TestReaderMarkdown(t *testing.T) {
+	m, s := newModel(t, projA, fixture{projA, "Topic", thread.Open})
+	setBody(t, m, s, projA, "Topic",
+		"Some **bold** text and `code`.\n\n"+
+			"- an item\n- another\n\n"+
+			"**2026-11-08 14:05 (human):**\nA comment.\n\n"+
+			"**2026-11-08 15:00 (agent):**\nAnother.\n")
+	checkView(t, "rendered", m,
+		[]string{"Some bold text and code.", "• an item", "• another",
+			"── 2026-11-08 14:05 · human ──", "A comment.",
+			"── 2026-11-08 15:00 · agent ──", "Another."},
+		[]string{"**", "`", "(human):"})
 }
