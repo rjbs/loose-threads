@@ -531,3 +531,41 @@ func TestAddClearsHidingFilter(t *testing.T) {
 	checkView(t, "hidden new thread clears filter", m,
 		[]string{"Brand new", "Minor fix"}, []string{"Filter:"})
 }
+
+func checkElide(t *testing.T, s string, width int, want string) {
+	t.Helper()
+	if got := elide(s, width); got != want {
+		t.Errorf("elide(%q, %d) = %q, want %q", s, width, got, want)
+	}
+}
+
+func TestElide(t *testing.T) {
+	checkElide(t, "short", 10, "short")
+	checkElide(t, "exactly10!", 10, "exactly10!")
+	checkElide(t, "eleven char", 10, "eleven ch…")
+	checkElide(t, "anything", 1, "…")
+	checkElide(t, "anything", 0, "")
+	checkElide(t, "wide 🧵 glyph", 7, "wide …")
+}
+
+// checkIDShown asserts that, in every theme at the given width, a thread
+// with the given title has its id visible after an elided title.
+func checkIDShown(t *testing.T, name string, width int, title string) {
+	t.Helper()
+	for _, theme := range ThemeNames() {
+		m, _ := newModel(t, projA, fixture{projA, title, thread.Open})
+		th, _ := LookupTheme(theme)
+		m.SetTheme(th)
+		m.Update(tea.WindowSizeMsg{Width: width, Height: 20})
+		want := "…  " + thread.Suffix(m.selected().ID)
+		if v := stripANSI(m.View()); !strings.Contains(v, want) {
+			t.Errorf("%s (%s @%d): view lacks %q:\n%s", name, theme, width, want, v)
+		}
+	}
+}
+
+func TestLongTitleKeepsID(t *testing.T) {
+	long := "A thread title " + strings.Repeat("that goes on ", 20)
+	checkIDShown(t, "narrow, list only", 60, long)
+	checkIDShown(t, "wide, beside detail", 120, long)
+}
