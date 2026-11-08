@@ -217,6 +217,10 @@ all projects, with hotkeys for the common edits:
 * toggle done, abandon, reopen
 * show or hide closed threads
 * add a new thread (title prompt, then optionally the editor)
+* read the current thread, its Markdown rendered by glamour with a
+  style built from the theme, and each `lt append` comment set off by a
+  divider; the detail pane is always shown when the terminal is wide,
+  and opened with enter when it is not
 * open the current thread in `$EDITOR`
 * append a comment without the editor (`c`), signed and dated like
   `lt append`; esc keeps the text as a draft rather than discarding it

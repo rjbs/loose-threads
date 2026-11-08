@@ -132,15 +132,24 @@ to a thread from a script or an agent.
 
 In `lt browse`: `a` adds a thread, `A` adds and opens it in your editor,
 `c` adds a comment (enter saves it, ctrl-j starts a new line, and esc
-sets it aside as a draft for the next `c` on that thread), `e` or enter
-edits, `d` marks done, `x` marks abandoned (either again
+sets it aside as a draft for the next `c` on that thread), `e` edits,
+`d` marks done, `x` marks abandoned (either again
 reopens), `D` and `%` do the same after asking for a one-line note
 saying why, `m` moves the thread to another project (pick one in the
 picker and press enter; esc cancels), `!` shows closed threads, `p`
 opens the project picker (projects on the left, the highlighted
 project's open threads on the right), `[` and `]` step between projects, `/` filters by title (the
 filter stays until ctrl-/ clears it or you change projects), `?` lists
-everything.  Run outside any git repository, the browser opens on the
+everything.
+
+The detail pane shows the selected thread with its Markdown rendered and
+each comment under a dated divider.  At 100 columns and wider it is
+always beside the list; narrower, enter opens it as a reader (beside the
+list, or over the whole screen below 70 columns) and esc closes it.
+Wherever it is shown, the arrow keys, page up and down, space, home, and
+end scroll it, while `j`, `k`, `g`, and `G` move through the list.
+
+Run outside any git repository, the browser opens on the
 picker, since there is no project to show.
 
 The browser's default theme, `manxome`, follows the Vim colorscheme of
