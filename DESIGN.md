@@ -218,6 +218,8 @@ all projects, with hotkeys for the common edits:
 * show or hide closed threads
 * add a new thread (title prompt, then optionally the editor)
 * open the current thread in `$EDITOR`
+* append a comment without the editor (`c`), signed and dated like
+  `lt append`; esc keeps the text as a draft rather than discarding it
 * close with a one-line note (`D`, `%`)
 * move a thread to another project (`m`, then pick one)
 

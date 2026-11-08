@@ -71,6 +71,10 @@ func press(m *Model, keys ...string) tea.Cmd {
 			msg = tea.KeyMsg{Type: tea.KeyEsc}
 		case "down":
 			msg = tea.KeyMsg{Type: tea.KeyDown}
+		case "ctrl+j":
+			msg = tea.KeyMsg{Type: tea.KeyCtrlJ}
+		case "alt+enter":
+			msg = tea.KeyMsg{Type: tea.KeyEnter, Alt: true}
 		case "ctrl+r":
 			msg = tea.KeyMsg{Type: tea.KeyCtrlR}
 		case "ctrl+_":
@@ -141,9 +145,9 @@ func TestListAndDetail(t *testing.T) {
 	press(m, "j")
 	checkView(t, "moved down", m, []string{"body of Alpha two"}, []string{"body of Alpha one"})
 
-	press(m, "c")
+	press(m, "!")
 	checkView(t, "show closed", m, []string{"Alpha closed", "(showing closed)"}, nil)
-	press(m, "c")
+	press(m, "!")
 	checkView(t, "hide closed", m, nil, []string{"Alpha closed"})
 }
 
@@ -156,7 +160,7 @@ func TestStateToggles(t *testing.T) {
 	checkState(t, "done", s, projA, "One", thread.Done)
 	checkView(t, "done hidden, status shown", m, []string{": done", "Two"}, []string{"body of One"})
 
-	press(m, "c", "k", "d") // show closed, move to One, toggle back
+	press(m, "!", "k", "d") // show closed, move to One, toggle back
 	checkState(t, "reopened", s, projA, "One", thread.Open)
 
 	press(m, "x")
@@ -188,7 +192,7 @@ func TestCloseWithNote(t *testing.T) {
 	press(m, "esc")
 	checkState(t, "esc cancels", s, projA, "Other", thread.Open)
 
-	press(m, "c", "k") // show closed, move up to the done one
+	press(m, "!", "k") // show closed, move up to the done one
 	press(m, "D")
 	checkView(t, "reopen prompt on a done thread", m, []string{"reopen, because:"}, nil)
 	typeText(m, "came back")
@@ -344,9 +348,13 @@ func TestEveryThemeFitsTheTerminal(t *testing.T) {
 			if !strings.Contains(view, headerGlyph) {
 				t.Errorf("%s: header lacks the glyph", name)
 			}
-			for _, mode := range []string{"?", "p"} {
+			for _, mode := range []string{"?", "p", "c"} {
 				press(m, mode)
-				for i, line := range strings.Split(stripANSI(m.View()), "\n") {
+				lines := strings.Split(stripANSI(m.View()), "\n")
+				if len(lines) != 20 {
+					t.Errorf("%s @%d after %q: %d lines, want 20", name, width, mode, len(lines))
+				}
+				for i, line := range lines {
 					if w := lipgloss.Width(line); w > width {
 						t.Errorf("%s @%d after %q: line %d is %d wide", name, width, mode, i, w)
 					}
@@ -568,4 +576,53 @@ func TestLongTitleKeepsID(t *testing.T) {
 	long := "A thread title " + strings.Repeat("that goes on ", 20)
 	checkIDShown(t, "narrow, list only", 60, long)
 	checkIDShown(t, "wide, beside detail", 120, long)
+}
+
+// checkComment seeds one thread titled "Topic", presses keys, and asserts
+// the thread's stored body afterward.
+func checkComment(t *testing.T, name string, keys []string, wantBody string) {
+	t.Helper()
+	m, s := newModel(t, projA, fixture{projA, "Topic", thread.Open})
+	press(m, keys...)
+	p, err := s.LookupProject(projA)
+	if err != nil {
+		t.Fatalf("%s: %v", name, err)
+	}
+	ths, _ := s.Threads(p)
+	if len(ths) != 1 {
+		t.Fatalf("%s: %d threads, want 1", name, len(ths))
+	}
+	if got := ths[0].Body; got != wantBody {
+		t.Errorf("%s: body\n%q\nwant\n%q", name, got, wantBody)
+	}
+}
+
+func TestComment(t *testing.T) {
+	const orig = "Topic\n\nbody of Topic\n"
+	const hdr = "\n**2026-09-04 12:00 (human):**\n"
+
+	checkComment(t, "one line", []string{"c", "a remark", "enter"},
+		orig+hdr+"a remark\n")
+	checkComment(t, "ctrl-j and alt-enter make new lines",
+		[]string{"c", "one", "ctrl+j", "two", "alt+enter", "three", "enter"},
+		orig+hdr+"one\ntwo\nthree\n")
+	checkComment(t, "list keys are just text", []string{"c", "j", "k", "d", "enter"},
+		orig+hdr+"jkd\n")
+	checkComment(t, "esc changes nothing", []string{"c", "a remark", "esc"}, orig)
+	checkComment(t, "blank enter changes nothing", []string{"c", "  ", "enter"}, orig)
+	checkComment(t, "esc keeps a draft", []string{"c", "kept", "esc", "c", " more", "enter"},
+		orig+hdr+"kept more\n")
+	checkComment(t, "a saved comment leaves no draft",
+		[]string{"c", "first", "enter", "c", "second", "enter"},
+		orig+hdr+"first\n"+hdr+"second\n")
+}
+
+func TestCommentBox(t *testing.T) {
+	m, _ := newModel(t, projA, fixture{projA, "Topic", thread.Open})
+	press(m, "c")
+	checkView(t, "box open", m, []string{"comment on ", "enter: save"}, []string{"c: comment"})
+	press(m, "draft text", "esc")
+	checkView(t, "draft kept", m, []string{"comment kept as a draft", "c: comment"}, []string{"draft text"})
+	press(m, "c")
+	checkView(t, "draft restored", m, []string{"draft text"}, nil)
 }

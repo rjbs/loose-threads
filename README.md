@@ -131,10 +131,12 @@ without one hangs rather than failing; `lt append` is the way to add
 to a thread from a script or an agent.
 
 In `lt browse`: `a` adds a thread, `A` adds and opens it in your editor,
-`e` or enter edits, `d` marks done, `x` marks abandoned (either again
+`c` adds a comment (enter saves it, ctrl-j starts a new line, and esc
+sets it aside as a draft for the next `c` on that thread), `e` or enter
+edits, `d` marks done, `x` marks abandoned (either again
 reopens), `D` and `%` do the same after asking for a one-line note
 saying why, `m` moves the thread to another project (pick one in the
-picker and press enter; esc cancels), `c` shows closed threads, `p`
+picker and press enter; esc cancels), `!` shows closed threads, `p`
 opens the project picker (projects on the left, the highlighted
 project's open threads on the right), `[` and `]` step between projects, `/` filters by title (the
 filter stays until ctrl-/ clears it or you change projects), `?` lists
