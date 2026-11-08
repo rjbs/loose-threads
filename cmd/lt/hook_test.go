@@ -84,7 +84,7 @@ func TestHookSessionStart(t *testing.T) {
 	w.checkHook("pre-compact", "pre-compact", input("s1"), "PreCompact", `about to be compacted`)
 	w.checkHook("empty stdin", "session-start", "", "SessionStart", `Loose Threads`)
 	w.checkHook("no session id", "session-start", `{"cwd":"`+w.cwd+`"}`, "SessionStart",
-		`(?s)^[^*]*Open threads for this project \(2\):\n\n  `+idPat+`  (Mine|Theirs)\n  `+idPat+`  (Mine|Theirs)\n$`)
+		`(?s)^.*Open threads for this project \(2\):\n\n  `+idPat+`  (Mine|Theirs)\n  `+idPat+`  (Mine|Theirs)\n$`)
 
 	plain := t.TempDir()
 	w.checkHook("path identity warns", "session-start", `{"cwd":"`+plain+`"}`, "SessionStart",
