@@ -10,7 +10,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/charmbracelet/bubbles/key"
 	"github.com/charmbracelet/bubbles/list"
+	"github.com/charmbracelet/bubbles/textarea"
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -28,7 +30,8 @@ const (
 	modeThreads mode = iota
 	modeProjects
 	modeAdd
-	modeNote // closing with a note
+	modeNote    // closing with a note
+	modeComment // appending a comment
 	modeHelp
 )
 
@@ -43,6 +46,15 @@ type Model struct {
 	mode       mode
 	addAndEdit bool
 	noteTarget thread.State // the state a modeNote prompt will apply
+
+	// commenting is the id of the thread a modeComment box will append
+	// to.  It is an id, not a thread, because the list may reload while
+	// the comment is typed; the comment goes onto the reloaded thread.
+	commenting string
+
+	// drafts holds comments dismissed with esc, by thread id, so that an
+	// accidental esc loses nothing.
+	drafts map[string]string
 
 	// moving is the thread the picker is choosing a destination for, or
 	// nil when the picker is just switching projects.
@@ -72,6 +84,7 @@ type Model struct {
 	list  list.Model // threads of the current project
 	plist list.Model // project picker
 	input textinput.Model
+	note  textarea.Model // the comment box
 
 	width, height int
 	status        string
@@ -92,7 +105,7 @@ func (m *Model) SetSync(f func(collection string)) { m.sync = f }
 // that project is not in the store yet it is shown anyway, so that
 // browsing from a fresh checkout works; it is created on the first add.  An empty start selects the first project.
 func New(s *store.Store, start string) (*Model, error) {
-	m := &Model{store: s, now: time.Now, sticky: map[string]bool{}}
+	m := &Model{store: s, now: time.Now, sticky: map[string]bool{}, drafts: map[string]string{}}
 	m.theme, _ = LookupTheme(DefaultTheme)
 
 	m.list = list.New(nil, threadDelegate{m}, 0, 0)
@@ -111,6 +124,13 @@ func New(s *store.Store, start string) (*Model, error) {
 	m.input = textinput.New()
 	m.input.Prompt = "title: "
 	m.input.CharLimit = 200
+
+	m.note = textarea.New()
+	m.note.ShowLineNumbers = false
+	m.note.CharLimit = 0
+	m.note.SetHeight(commentRows)
+	m.note.FocusedStyle.CursorLine = lipgloss.NewStyle()
+	m.note.KeyMap.InsertNewline = key.NewBinding(key.WithKeys("ctrl+j", "alt+enter"))
 
 	if err := m.loadProjects(start); err != nil {
 		return nil, err
@@ -388,6 +408,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.updateAdd(msg)
 		case modeNote:
 			return m.updateNote(msg)
+		case modeComment:
+			return m.updateComment(msg)
 		case modeHelp:
 			m.mode = modeThreads
 			return m, nil
@@ -415,6 +437,11 @@ func (m *Model) updateThreads(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.err = m.refresh()
 		return m, nil
 	case "c":
+		if t := m.selected(); t != nil {
+			return m, m.openComment(t)
+		}
+		return m, nil
+	case "!":
 		m.showClosed = !m.showClosed
 		m.err = m.loadThreads()
 		return m, nil
@@ -693,6 +720,75 @@ func (m *Model) updateNote(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, cmd
 }
 
+// commentRows is how many lines of text the comment box shows.
+const commentRows = 4
+
+// openComment starts a comment on t, restoring any draft left by esc.
+func (m *Model) openComment(t *thread.Thread) tea.Cmd {
+	m.mode = modeComment
+	m.commenting = t.ID
+	m.note.Reset()
+	m.note.SetValue(m.drafts[t.ID])
+	m.layout()
+	return m.note.Focus()
+}
+
+// closeComment leaves modeComment, keeping the text as a draft if keep
+// is set and the text is not blank.
+func (m *Model) closeComment(keep bool) {
+	if text := m.note.Value(); keep && strings.TrimSpace(text) != "" {
+		m.drafts[m.commenting] = text
+		m.status = "comment kept as a draft"
+	} else {
+		delete(m.drafts, m.commenting)
+	}
+	m.mode = modeThreads
+	m.commenting = ""
+	m.note.Blur()
+	m.layout()
+}
+
+func (m *Model) updateComment(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "esc":
+		m.closeComment(true)
+		return m, nil
+	case "ctrl+c":
+		return m, tea.Quit
+	case "enter":
+		id, text := m.commenting, m.note.Value()
+		if strings.TrimSpace(text) == "" {
+			m.closeComment(false)
+			return m, nil
+		}
+		var t *thread.Thread
+		for _, th := range m.threads {
+			if th.ID == id {
+				t = th
+			}
+		}
+		if t == nil {
+			m.closeComment(true)
+			m.err = fmt.Errorf("%s is no longer in this project", id)
+			return m, nil
+		}
+		t.Append(text, thread.OriginHuman, m.now())
+		if err := m.store.Save(m.project(), t); err != nil {
+			m.closeComment(true)
+			m.err = err
+			return m, nil
+		}
+		m.closeComment(false)
+		m.status = id + ": comment added"
+		m.err = m.loadThreads()
+		m.pushLater()
+		return m, nil
+	}
+	var cmd tea.Cmd
+	m.note, cmd = m.note.Update(msg)
+	return m, cmd
+}
+
 func (m *Model) updateAdd(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "esc":
@@ -797,7 +893,15 @@ func (m *Model) warningHeight() int {
 }
 
 // bodyHeight leaves rows for the header, a blank spacer, and the footer.
-func (m *Model) bodyHeight() int { return max(m.height-3, 1) }
+func (m *Model) bodyHeight() int { return max(m.height-2-m.footerHeight(), 1) }
+
+// footerHeight is one line, or the comment box and its hint line.
+func (m *Model) footerHeight() int {
+	if m.mode == modeComment {
+		return 1 + commentRows
+	}
+	return 1
+}
 
 func (m *Model) listWidth() int {
 	if m.width >= minDetailWidth {
@@ -818,6 +922,7 @@ func (m *Model) layout() {
 	}
 	m.plist.SetSize(max(pw, 1), max(ph, 1))
 	m.input.Width = max(m.width-len(m.input.Prompt)-2, 10)
+	m.note.SetWidth(max(m.width, 10))
 }
 
 // View implements tea.Model.
@@ -870,13 +975,17 @@ func (m *Model) View() string {
 			lipgloss.NewStyle().Width(listW).Render(left), " ", detail)
 	}
 
-	footer := m.footerKeys("a: add", "A: add+edit", "e: edit", "d/D: done", "x/%: abandon",
-		"m: move", "c: closed", "p/[/]: project", filterHint(m.list), "?: help", "q: quit")
+	footer := m.footerKeys("a: add", "A: add+edit", "c: comment", "e: edit", "d/D: done", "x/%: abandon",
+		"m: move", "!: closed", "p/[/]: project", filterHint(m.list), "?: help", "q: quit")
 	switch m.mode {
 	case modeAdd:
 		footer = th.Prompt.Render(m.input.View()) + th.Footer.Render("   (enter: save, esc: cancel)")
 	case modeNote:
 		footer = th.Prompt.Render(m.input.View()) + th.Footer.Render("   (enter: apply, esc: cancel)")
+	case modeComment:
+		footer = th.Prompt.Render("comment on "+thread.Suffix(m.commenting)+":") +
+			th.Footer.Render("   (enter: save, ctrl-j: new line, esc: keep as draft)") +
+			"\n" + m.note.View()
 	}
 	return m.frame(header, body, footer)
 }
@@ -1013,12 +1122,20 @@ func (m *Model) footerKeys(hints ...string) string {
 
 func (m *Model) frame(header, body, footer string) string {
 	th := m.theme
+	// Only the footer's first line is replaced or prefixed, so that a
+	// multi-line footer like the comment box keeps its height.
+	first, rest, multi := strings.Cut(footer, "\n")
+	prompting := m.mode == modeAdd || m.mode == modeNote || m.mode == modeComment
 	if m.err != nil {
-		footer = th.Error.Render(m.err.Error())
-	} else if m.status != "" && m.mode != modeAdd && m.mode != modeNote {
-		footer = th.Status.Render(m.status) + "   " + footer
-	} else if m.syncTrouble != "" && m.mode != modeAdd && m.mode != modeNote {
-		footer = th.Error.Render(m.syncTrouble) + "   " + footer
+		first = th.Error.Render(m.err.Error())
+	} else if m.status != "" && !prompting {
+		first = th.Status.Render(m.status) + "   " + first
+	} else if m.syncTrouble != "" && !prompting {
+		first = th.Error.Render(m.syncTrouble) + "   " + first
+	}
+	footer = first
+	if multi {
+		footer += "\n" + rest
 	}
 	bodyH := m.bodyHeight()
 	body = lipgloss.NewStyle().Height(bodyH).MaxHeight(bodyH).Render(body)
@@ -1073,6 +1190,7 @@ var helpSections = [][2]string{
 	{"", "Threads"},
 	{"a", "add a thread"},
 	{"A", "add and open in $EDITOR"},
+	{"c", "add a comment"},
 	{"e, enter", "open in $EDITOR"},
 	{"d", "mark done (again to reopen)"},
 	{"x", "mark abandoned (again to reopen)"},
@@ -1080,7 +1198,7 @@ var helpSections = [][2]string{
 	{"m", "move to another project"},
 
 	{"", "The view"},
-	{"c", "show / hide closed threads"},
+	{"!", "show / hide closed threads"},
 	{"r, ctrl-r", "hard refresh (hides closed)"},
 	{"?", "this help"},
 	{"q", "quit"},
