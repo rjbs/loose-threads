@@ -173,10 +173,7 @@ func (m *Model) expansion(t *thread.Thread) []string {
 	now := m.now()
 
 	var facts []string
-	if t.Origin != "" {
-		facts = append(facts, "by "+string(t.Origin))
-	}
-	facts = append(facts, "created "+t.Created.Local().Format("2006-01-02"))
+	facts = append(facts, createdBy(t, "2006-01-02"))
 	if t.Closed != nil {
 		facts = append(facts, fmt.Sprintf("%s %s ago", t.State, ago(now.Sub(*t.Closed))))
 	}

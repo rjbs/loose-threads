@@ -1010,3 +1010,18 @@ func TestTextWidthCapped(t *testing.T) {
 		t.Errorf("table is %d wide at most, want it wider than %d", widestTable, maxTextWidth)
 	}
 }
+
+func checkCreatedBy(t *testing.T, origin thread.Origin, want string) {
+	t.Helper()
+	th := &thread.Thread{Created: now.Local(), Origin: origin}
+	if got := createdBy(th, "2006-01-02"); got != want {
+		t.Errorf("createdBy with origin %q = %q, want %q", origin, got, want)
+	}
+}
+
+func TestCreatedBy(t *testing.T) {
+	day := now.Local().Format("2006-01-02")
+	checkCreatedBy(t, thread.OriginAgent, "created "+day+" by agent")
+	checkCreatedBy(t, thread.OriginHuman, "created "+day+" by human")
+	checkCreatedBy(t, "", "created "+day)
+}

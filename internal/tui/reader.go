@@ -38,10 +38,7 @@ func (m *Model) readerHeader(t *thread.Thread, width int) string {
 	title := th.DetailTitle.Width(width).Render(t.Title())
 
 	parts := []string{thread.Suffix(t.ID), string(t.State)}
-	if t.Origin != "" {
-		parts = append(parts, "by "+string(t.Origin))
-	}
-	parts = append(parts, "created "+t.Created.Local().Format("2006-01-02 15:04"))
+	parts = append(parts, createdBy(t, "2006-01-02 15:04"))
 	if t.Closed != nil {
 		parts = append(parts, string(t.State)+" "+t.Closed.Local().Format("2006-01-02 15:04"))
 	}
@@ -53,6 +50,16 @@ func (m *Model) readerHeader(t *thread.Thread, width int) string {
 		}
 	}
 	return title + "\n" + th.Meta.Render(truncate(meta, width))
+}
+
+// createdBy is when t was created, in layout, and by whom if known:
+// "created 2026-11-07 by agent".
+func createdBy(t *thread.Thread, layout string) string {
+	s := "created " + t.Created.Local().Format(layout)
+	if t.Origin != "" {
+		s += " by " + string(t.Origin)
+	}
+	return s
 }
 
 // readerHeaderRows is how many rows the reader's fixed header takes,
