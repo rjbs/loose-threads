@@ -191,28 +191,65 @@ func (m *Model) divider(when, who string, width int) string {
 // returns it wrapped but otherwise as written if glamour fails, so that a
 // body is never hidden by a rendering problem.
 //
-// Glamour is asked not to wrap, because its wrapping is poor: it breaks
-// paragraphs at hyphens (so "-scope" can end up alone at the start of a
-// line), sometimes overruns the width by a cell or two, and then wraps the
-// whole document a second time at punctuation.  wrapRendered does it
-// instead.  -- claude, 2026-11-10
+// Glamour is asked not to wrap prose, because its wrapping is poor: it
+// breaks paragraphs at hyphens (so "-scope" can end up alone at the start
+// of a line), sometimes overruns the width by a cell or two, and then
+// wraps the whole document a second time at punctuation.  wrapRendered
+// does it instead.  Tables are the exception; see splitTables.
+// -- claude, 2026-11-10
 func (m *Model) renderMarkdown(md string, width int) string {
-	if m.renderer == nil {
-		r, err := glamour.NewTermRenderer(
+	var out []string
+	for _, part := range splitTables(md) {
+		if strings.TrimSpace(part.text) == "" {
+			continue
+		}
+		var s string
+		if part.table {
+			s = trimBlankLines(m.glamour(part.text, width, width))
+		} else {
+			s = wrapRendered(m.glamour(part.text, 0, width), width)
+		}
+		out = append(out, s)
+	}
+	return strings.Join(out, "\n\n")
+}
+
+// glamour renders md with glamour wrapping at wrap (or not at all, if
+// wrap is 0), or returns md as written if glamour fails.  Failures are
+// wrapped to width, since nothing else will wrap them.
+func (m *Model) glamour(md string, wrap, width int) string {
+	r, ok := m.renderers[wrap]
+	if !ok {
+		var err error
+		r, err = glamour.NewTermRenderer(
 			glamour.WithStyles(markdownStyle(m.theme)),
-			glamour.WithWordWrap(0),
+			glamour.WithWordWrap(wrap),
 			glamour.WithColorProfile(lipgloss.ColorProfile()),
 		)
 		if err != nil {
 			return wrapRendered(md, width)
 		}
-		m.renderer = r
+		m.renderers[wrap] = r
 	}
-	out, err := m.renderer.Render(md)
+	out, err := r.Render(md)
 	if err != nil {
 		return wrapRendered(md, width)
 	}
-	return wrapRendered(strings.Trim(out, "\n"), width)
+	return strings.Trim(out, "\n")
+}
+
+// trimBlankLines drops the lines at either end of s that hold nothing
+// but spaces and styling, as glamour puts above a table.
+func trimBlankLines(s string) string {
+	lines := strings.Split(s, "\n")
+	blank := func(l string) bool { return strings.TrimSpace(xansi.Strip(l)) == "" }
+	for len(lines) > 0 && blank(lines[0]) {
+		lines = lines[1:]
+	}
+	for len(lines) > 0 && blank(lines[len(lines)-1]) {
+		lines = lines[:len(lines)-1]
+	}
+	return strings.Join(lines, "\n")
 }
 
 // hangingPrefix matches what begins a rendered line and should hang to
@@ -289,9 +326,9 @@ func fill(s string, width int) []string {
 	return lines
 }
 
-// resetRendering drops the renderer and cached output, for a theme change.
+// resetRendering drops the renderers and cached output, for a theme change.
 func (m *Model) resetRendering() {
-	m.renderer = nil
+	m.renderers = map[int]*glamour.TermRenderer{}
 	m.mdCache = map[mdKey]string{}
 }
 

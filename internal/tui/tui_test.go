@@ -936,3 +936,56 @@ func TestReaderWrapsWithinWidth(t *testing.T) {
 		}
 	}
 }
+
+// checkSplit splits md and checks the parts, each written as its text,
+// prefixed with "T:" for a table.
+func checkSplit(t *testing.T, name, md string, want ...string) {
+	t.Helper()
+	var got []string
+	for _, p := range splitTables(md) {
+		if p.table {
+			got = append(got, "T:"+p.text)
+		} else {
+			got = append(got, p.text)
+		}
+	}
+	if fmt.Sprintf("%q", got) != fmt.Sprintf("%q", want) {
+		t.Errorf("%s: parts\n%q\nwant\n%q", name, got, want)
+	}
+}
+
+func TestSplitTables(t *testing.T) {
+	const table = "| a | b |\n|---|---|\n| 1 | 2 |\n"
+	checkSplit(t, "no table", "Just prose.\n", "Just prose.\n")
+	checkSplit(t, "between prose", "Before.\n\n"+table+"\nAfter.\n",
+		"Before.\n\n", "T:"+table, "\nAfter.\n")
+	checkSplit(t, "at the end, no newline", "Before.\n\n"+strings.TrimSuffix(table, "\n"),
+		"Before.\n\n", "T:"+strings.TrimSuffix(table, "\n"), "")
+	checkSplit(t, "two tables", table+"\n"+table,
+		"", "T:"+table, "\n", "T:"+table, "")
+	checkSplit(t, "in a code block, not a table", "```\n"+table+"```\n", "```\n"+table+"```\n")
+}
+
+func TestWideTableStaysWhole(t *testing.T) {
+	m, _ := newModel(t, projA)
+	md := "A paragraph first.\n\n| name | what it does |\n|---|---|\n" +
+		"| sync | pulls and pushes every collection the config names, in one request each |\n" +
+		"| rehome | moves threads |\n"
+	out := stripANSI(m.renderBody(md, 50))
+	for _, l := range strings.Split(out, "\n") {
+		if lipgloss.Width(l) > 50 {
+			t.Errorf("line is %d wide: %q", lipgloss.Width(l), l)
+		}
+		if strings.Contains(l, "─") && strings.Trim(l, "─┼ ") != "" {
+			t.Errorf("rule line holds more than the rule: %q", l)
+		}
+	}
+	if !strings.Contains(out, "A paragraph first.\n\n name ") {
+		t.Errorf("table is not one blank line below the prose:\n%s", out)
+	}
+	for _, want := range []string{"A paragraph first.", " sync ", " rehome │ moves threads"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("rendered table lacks %q:\n%s", want, out)
+		}
+	}
+}
