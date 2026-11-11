@@ -47,9 +47,13 @@ func New(s *store.Store, defaultProject string, afterWrite func(*store.Project))
 
 	mcp.AddTool(m, &mcp.Tool{
 		Name: "add_thread",
-		Description: "Record a deferred item.  The title is one line; the body is free " +
-			"Markdown explaining what was being done and why the item was deferred.  " +
-			"Pass your session id so the item can be traced back.",
+		Description: "Record a deferred item.  Title it like a commit subject: the area " +
+			"of the project, a colon, and an imperative phrase of at most about sixty " +
+			"characters (\"sync: stop retrying objects that fail permanently\"), using " +
+			"the area names the project's commit messages use.  Titles are what the human " +
+			"skims, so keep them uniform; the body is free Markdown explaining what was " +
+			"being done and why the item was deferred.  Pass your session id so the item " +
+			"can be traced back.",
 	}, srv.addThread)
 
 	mcp.AddTool(m, &mcp.Tool{
@@ -100,7 +104,7 @@ func (s *server) project(id string, create bool) (*store.Project, error) {
 }
 
 type addInput struct {
-	Title   string `json:"title" jsonschema:"one-line summary of the deferred item"`
+	Title   string `json:"title" jsonschema:"one line like a commit subject: 'area: imperative phrase', at most about sixty characters"`
 	Body    string `json:"body,omitempty" jsonschema:"Markdown explaining the context: what was being done, why this was deferred, what to do"`
 	Project string `json:"project,omitempty" jsonschema:"project id; defaults to the project of the server's working directory"`
 	Session string `json:"session,omitempty" jsonschema:"the calling session's id, for provenance"`
