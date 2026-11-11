@@ -211,6 +211,11 @@ all projects, with hotkeys for the common edits:
 
 * move between threads and projects; the project picker is itself
   two-pane, previewing the highlighted project's open threads
+* each row in the list leads with the thread's id, in a column of its
+  own so that it is never truncated and every title starts at the same
+  place, and ends with the thread's age; the selected row grows to show
+  who recorded the thread, how much discussion it has had, and the first
+  couple of lines of its body, so skimming needs no trip to the reader
 * outside any git repository, open on the picker rather than invent a
   path-identified project (threads for non-repositories are unsupported
   until someone needs them)

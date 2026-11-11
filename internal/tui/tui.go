@@ -84,10 +84,11 @@ type Model struct {
 	// editing is the edit in progress in the external editor, if any.
 	editing *editor.Session
 
-	list  list.Model // threads of the current project
-	plist list.Model // project picker
-	input textinput.Model
-	note  textarea.Model // the comment box
+	list    list.Model // threads of the current project
+	listTop int        // the first row of list shown; see scrollList
+	plist   list.Model // project picker
+	input   textinput.Model
+	note    textarea.Model // the comment box
 
 	// detail is the detail pane's viewport; detailID is the thread it
 	// last showed, so a change of selection can scroll back to the top.
@@ -124,7 +125,7 @@ func New(s *store.Store, start string) (*Model, error) {
 	m.resetRendering()
 	m.detail = viewport.New(0, 0)
 
-	m.list = list.New(nil, threadDelegate{m}, 0, 0)
+	m.list = list.New(nil, threadDelegate{}, 0, 0)
 	m.list.SetShowTitle(false)
 	m.list.SetShowStatusBar(false)
 	m.list.SetShowHelp(false)
@@ -401,6 +402,7 @@ type editorDoneMsg struct{ err error }
 // Update implements tea.Model.
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	model, cmd := m.update(msg)
+	m.scrollList()
 	m.syncDetail()
 	return model, cmd
 }
@@ -1003,7 +1005,7 @@ func (m *Model) View() string {
 	if m.reading {
 		body = m.readerView()
 	} else {
-		body = m.listView(m.list)
+		body = m.threadListView()
 		if box := m.warningBox(m.width); box != "" {
 			body = lipgloss.JoinVertical(lipgloss.Left, box, body)
 		}
@@ -1266,53 +1268,14 @@ type threadItem struct{ t *thread.Thread }
 
 func (i threadItem) FilterValue() string { return i.t.Title() }
 
-type threadDelegate struct{ m *Model }
+// threadDelegate satisfies the list component, which never draws with
+// it: threadListView draws the thread list.
+type threadDelegate struct{}
 
-func (threadDelegate) Height() int                         { return 1 }
-func (threadDelegate) Spacing() int                        { return 0 }
-func (threadDelegate) Update(tea.Msg, *list.Model) tea.Cmd { return nil }
-func (d threadDelegate) Render(w io.Writer, l list.Model, index int, item list.Item) {
-	it, ok := item.(threadItem)
-	if !ok {
-		return
-	}
-	th := d.m.theme
-	t := it.t
-	sel := index == l.Index()
-
-	glyph := " "
-	switch t.State {
-	case thread.Done:
-		glyph = th.DoneStyle.Render(th.DoneGlyph)
-	case thread.Abandoned:
-		glyph = th.AbandonStyle.Render(th.AbandonGlyph)
-	}
-
-	cursor := strings.Repeat(" ", lipgloss.Width(th.Cursor))
-	if sel {
-		cursor = th.CursorStyle.Render(th.Cursor)
-	}
-
-	width := l.Width()
-	meta := "  " + thread.Suffix(t.ID)
-	prefix := lipgloss.Width(cursor) + lipgloss.Width(glyph) + 1
-	title := elide(t.Title(), width-prefix-lipgloss.Width(meta))
-	var line string
-	switch {
-	case !t.IsOpen():
-		line = th.Closed.Render(title) + th.Meta.Render(meta)
-	case sel:
-		line = th.Selected.Render(title) + th.SelectedMeta.Render(meta)
-	default:
-		line = th.Normal.Render(title) + th.Meta.Render(meta)
-	}
-	line = cursor + glyph + " " + line
-	line = truncate(line, width)
-	if sel && th.FullRow {
-		line = th.RowBackground.Width(width).Render(line)
-	}
-	fmt.Fprint(w, line)
-}
+func (threadDelegate) Height() int                                  { return 1 }
+func (threadDelegate) Spacing() int                                 { return 0 }
+func (threadDelegate) Update(tea.Msg, *list.Model) tea.Cmd          { return nil }
+func (threadDelegate) Render(io.Writer, list.Model, int, list.Item) {}
 
 type projectItem struct {
 	p       *store.Project

@@ -109,6 +109,17 @@ func checkView(t *testing.T, name string, m *Model, wantAll []string, wantNone [
 	}
 }
 
+// checkRow asserts that the list has a row for the thread titled title,
+// marked with glyph (a state's glyph, or " " for open) before its id.
+func checkRow(t *testing.T, name string, m *Model, title, glyph string) {
+	t.Helper()
+	row := regexp.MustCompile(regexp.QuoteMeta(glyph) + ` [a-z0-9]{4,6} +` + regexp.QuoteMeta(title) + `\s`)
+	v := stripANSI(m.View())
+	if !row.MatchString(v) {
+		t.Errorf("%s: no row for %q marked %q:\n%s", name, title, glyph, v)
+	}
+}
+
 func checkState(t *testing.T, name string, s *store.Store, project, title string, want thread.State) {
 	t.Helper()
 	p, err := s.LookupProject(project)
@@ -176,8 +187,8 @@ func TestListAndDetail(t *testing.T) {
 		fixture{projB, "Beta one", thread.Open},
 	)
 	checkView(t, "initial", m,
-		[]string{nameA, "Alpha one", "Alpha two"},
-		[]string{"Alpha closed", "Beta one", "body of Alpha one"})
+		[]string{nameA, "Alpha one", "Alpha two", "body of Alpha one"},
+		[]string{"Alpha closed", "Beta one", "body of Alpha two"})
 
 	press(m, "enter")
 	checkView(t, "reading", m, []string{"body of Alpha one", "· open · created"}, []string{"Alpha two"})
@@ -462,10 +473,11 @@ func TestLiveUpdates(t *testing.T) {
 
 	externalSetState(t, s, projA, added, thread.Done)
 	tickOnce(m)
-	checkView(t, "externally closed lingers, struck", m, []string{"✓ Added elsewhere", "1 open"}, nil)
+	checkView(t, "externally closed lingers, struck", m, []string{"1 open"}, nil)
+	checkRow(t, "externally closed lingers, struck", m, "Added elsewhere", "✓")
 
 	tickOnce(m)
-	checkView(t, "still lingers on a quiet poll", m, []string{"✓ Added elsewhere"}, nil)
+	checkRow(t, "still lingers on a quiet poll", m, "Added elsewhere", "✓")
 
 	press(m, "ctrl+r")
 	checkView(t, "hard refresh hides it", m, []string{"Original"}, []string{"Added elsewhere"})
@@ -494,7 +506,8 @@ func TestLocalCloseHidesImmediately(t *testing.T) {
 		}
 	}
 	tickOnce(m)
-	checkView(t, "other's close lingers", m, []string{"✓ Two", "0 open"}, nil)
+	checkView(t, "other's close lingers", m, []string{"0 open"}, nil)
+	checkRow(t, "other's close lingers", m, "Two", "✓")
 }
 
 func TestProjectSwitchResetsSticky(t *testing.T) {
@@ -506,7 +519,7 @@ func TestProjectSwitchResetsSticky(t *testing.T) {
 	ths, _ := s.Threads(p)
 	externalSetState(t, s, projA, ths[0], thread.Done)
 	tickOnce(m)
-	checkView(t, "lingers", m, []string{"✓ Alpha one"}, nil)
+	checkRow(t, "lingers", m, "Alpha one", "✓")
 
 	press(m, "]", "[")
 	checkView(t, "gone after leaving and returning", m, []string{nameA}, []string{"Alpha one"})
@@ -589,7 +602,8 @@ func TestElide(t *testing.T) {
 }
 
 // checkIDShown asserts that, in every theme at the given width, a thread
-// with the given title has its id visible after an elided title.
+// with the given title has a row with its id, then the start of its title,
+// and then, after the title is elided, its age.
 func checkIDShown(t *testing.T, name string, width int, title string) {
 	t.Helper()
 	for _, theme := range ThemeNames() {
@@ -597,9 +611,11 @@ func checkIDShown(t *testing.T, name string, width int, title string) {
 		th, _ := LookupTheme(theme)
 		m.SetTheme(th)
 		m.Update(tea.WindowSizeMsg{Width: width, Height: 20})
-		want := "…  " + thread.Suffix(m.selected().ID)
-		if v := stripANSI(m.View()); !strings.Contains(v, want) {
-			t.Errorf("%s (%s @%d): view lacks %q:\n%s", name, theme, width, want, v)
+		v := stripANSI(m.View())
+		for _, want := range []string{thread.Suffix(m.selected().ID) + "  " + title[:10], "…  0m"} {
+			if !strings.Contains(v, want) {
+				t.Errorf("%s (%s @%d): view lacks %q:\n%s", name, theme, width, want, v)
+			}
 		}
 	}
 }
@@ -717,7 +733,7 @@ func TestReader(t *testing.T) {
 	for _, w := range []int{60, 120} {
 		at := func(name string) string { return fmt.Sprintf("%s @%d", name, w) }
 		checkReader(t, at("list only"), w, nil,
-			[]string{"First", "Second", "enter: read"}, []string{"line01"})
+			[]string{"First", "Second", "enter: read"}, []string{"esc: back"})
 		checkReader(t, at("down moves the list"), w, []string{"down", "enter"},
 			[]string{"body of Second"}, nil)
 		checkReader(t, at("enter opens the reader"), w, []string{"enter"},
@@ -737,11 +753,11 @@ func TestReader(t *testing.T) {
 		checkReader(t, at("and back starts at the top"), w, []string{"enter", "end", "j", "k"},
 			[]string{"line01"}, []string{"line60"})
 		checkReader(t, at("esc closes the reader"), w, []string{"enter", "esc"},
-			[]string{"First", "Second", "enter: read"}, []string{"line01"})
+			[]string{"First", "Second", "enter: read"}, []string{"esc: back"})
 		checkReader(t, at("left closes the reader"), w, []string{"enter", "left"},
-			[]string{"First", "Second"}, []string{"line01"})
+			[]string{"First", "Second", "enter: read"}, []string{"esc: back"})
 		checkReader(t, at("closing returns to the list"), w, []string{"enter", "x"},
-			[]string{"Second", "enter: read"}, []string{"body of Second"})
+			[]string{"Second", "enter: read"}, []string{"esc: back"})
 	}
 }
 
@@ -758,4 +774,71 @@ func TestReaderMarkdown(t *testing.T) {
 			"── 2026-11-08 14:05 · human ──", "A comment.",
 			"── 2026-11-08 15:00 · agent ──", "Another."},
 		[]string{"**", "`", "(human):"})
+}
+
+func checkAgo(t *testing.T, d time.Duration, want string) {
+	t.Helper()
+	if got := ago(d); got != want {
+		t.Errorf("ago(%v) = %q, want %q", d, got, want)
+	}
+}
+
+func TestAgo(t *testing.T) {
+	day := 24 * time.Hour
+	checkAgo(t, -time.Minute, "0m")
+	checkAgo(t, 59*time.Minute, "59m")
+	checkAgo(t, 47*time.Hour, "47h")
+	checkAgo(t, 2*day, "2d")
+	checkAgo(t, 59*day, "59d")
+	checkAgo(t, 60*day, "2mo")
+	checkAgo(t, 700*day, "23mo")
+	checkAgo(t, 800*day, "2y")
+}
+
+// checkExpansion seeds one thread titled "Topic" with the given body,
+// at a width of 60, and checks the lines shown below its row.
+func checkExpansion(t *testing.T, name, body string, want []string) {
+	t.Helper()
+	// Comment headers are in local time; pin it so ages come out the same
+	// everywhere.
+	defer func(l *time.Location) { time.Local = l }(time.Local)
+	time.Local = time.UTC
+	m, s := newModel(t, projA, fixture{projA, "Topic", thread.Open})
+	setBody(t, m, s, projA, "Topic", body)
+	m.Update(tea.WindowSizeMsg{Width: 60, Height: 20})
+	got := m.expansion(m.selected())
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("%s: expansion\n%q\nwant\n%q", name, got, want)
+	}
+}
+
+func TestExpansion(t *testing.T) {
+	checkExpansion(t, "no body", "", []string{"created 2026-09-04"})
+	checkExpansion(t, "short body", "Just this.\n", []string{"created 2026-09-04", "Just this."})
+	checkExpansion(t, "markup dropped, lines joined", "Some **bold** and `code`,\n- and a list\n",
+		[]string{"created 2026-09-04", "Some bold and code, and a list"})
+	checkExpansion(t, "long body elided",
+		strings.Repeat("word ", 40),
+		[]string{"created 2026-09-04",
+			"word word word word word word word word word",
+			"word word word word word word word word word …"})
+	checkExpansion(t, "comments counted, not previewed",
+		"The body.\n\n**2026-09-01 10:00 (human):**\nA comment.\n\n**2026-09-02 12:00 (agent):**\nAnother.\n",
+		[]string{"created 2026-09-04 · 2 comments, last 2d ago", "The body."})
+}
+
+func TestListScrollsToSelection(t *testing.T) {
+	var fs []fixture
+	for i := 1; i <= 20; i++ {
+		fs = append(fs, fixture{projA, fmt.Sprintf("Thread %02d", i), thread.Open})
+	}
+	m, _ := newModel(t, projA, fs...)
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 12})
+	checkView(t, "top", m, []string{"Thread 01", "body of Thread 01"}, []string{"Thread 12"})
+	press(m, downs(15)...)
+	checkView(t, "scrolled", m, []string{"Thread 16", "body of Thread 16"}, []string{"Thread 01"})
+	press(m, "G")
+	checkView(t, "bottom", m, []string{"Thread 20", "body of Thread 20"}, []string{"Thread 05"})
+	press(m, "g")
+	checkView(t, "back to top", m, []string{"Thread 01", "body of Thread 01"}, []string{"Thread 20"})
 }
