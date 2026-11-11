@@ -13,49 +13,74 @@ import (
 	"github.com/rjbs/loosethreads/internal/thread"
 )
 
-// The reader.  The detail pane shows the selected thread's metadata, its
-// title, and its body rendered as Markdown, in a viewport that the arrow
-// keys scroll.  At minDetailWidth and wider it is always shown, beside the
-// list.  Narrower, enter opens it: readerWidth columns beside the list, or
-// the whole width when that would leave the list too little room.
+// The reader.  Enter (or the right arrow) on the list opens the selected
+// thread across the whole screen: its title and a line of metadata pinned
+// at the top, and below them its body rendered as Markdown, in a viewport
+// that the arrow keys scroll.  Esc (or the left arrow) returns to the list.
+// The list was once beside the reader at all widths that could hold both,
+// but at half width the list truncated titles and the reader wrapped
+// bodies into a narrow column, so neither was good to look at.
 
-const (
-	readerWidth        = 50
-	minReaderSideWidth = 70
-)
+// isReaderExit reports whether key leaves the reader for the list.
+func isReaderExit(key string) bool { return key == "esc" || key == "left" }
 
-// threadPanes returns the widths of the thread list and the detail pane
-// in the threads view.  Either may be zero, meaning it is not shown.
-func (m *Model) threadPanes() (listW, detailW int) {
-	switch {
-	case m.width >= minDetailWidth:
-		listW = m.width / 2
-		return listW, m.width - listW - 1
-	case !m.reading:
-		return m.width, 0
-	case m.width >= minReaderSideWidth:
-		return m.width - readerWidth - 1, readerWidth
-	default:
-		return 0, m.width
+// readerHeader is the part of the reader that does not scroll: the title,
+// wrapped to width, and a line of metadata.
+func (m *Model) readerHeader(t *thread.Thread, width int) string {
+	th := m.theme
+	title := th.DetailTitle.Width(width).Render(t.Title())
+
+	parts := []string{thread.Suffix(t.ID), string(t.State)}
+	if t.Origin != "" {
+		parts = append(parts, "by "+string(t.Origin))
+	}
+	parts = append(parts, "created "+t.Created.Local().Format("2006-01-02 15:04"))
+	if t.Closed != nil {
+		parts = append(parts, string(t.State)+" "+t.Closed.Local().Format("2006-01-02 15:04"))
+	}
+	meta := strings.Join(parts, " · ")
+	if m.detail.TotalLineCount() > m.detail.Height {
+		pct := fmt.Sprintf("%d%%", int(m.detail.ScrollPercent()*100+0.5))
+		if gap := width - lipgloss.Width(meta) - lipgloss.Width(pct); gap >= 2 {
+			meta += strings.Repeat(" ", gap) + pct
+		}
+	}
+	return title + "\n" + th.Meta.Render(truncate(meta, width))
+}
+
+// readerHeaderRows is how many rows the reader's fixed header takes,
+// including the blank line below it.
+func (m *Model) readerHeaderRows(t *thread.Thread) int {
+	if t == nil {
+		return 0
+	}
+	return lipgloss.Height(m.readerHeader(t, m.readerWidth())) + 1
+}
+
+// readerWidth is the width of the reader's text, less a column of left
+// padding.
+func (m *Model) readerWidth() int { return max(m.width-1, 1) }
+
+// readerView renders the reader for the selected thread.
+func (m *Model) readerView() string {
+	t := m.selected()
+	if t == nil {
+		return ""
+	}
+	w := m.readerWidth()
+	return lipgloss.NewStyle().PaddingLeft(1).Render(
+		m.readerHeader(t, w) + "\n\n" + m.detail.View())
+}
+
+// openReader opens the reader on the selected thread, if there is one.
+func (m *Model) openReader() {
+	if m.selected() != nil {
+		m.reading = true
 	}
 }
 
-// detailVisible reports whether the threads view is showing the detail
-// pane, which is when the scrolling keys go to it rather than the list.
-func (m *Model) detailVisible() bool {
-	_, w := m.threadPanes()
-	return w > 0
-}
-
-// detailInner is the size of the text area inside the detail pane.
-func (m *Model) detailInner() (w, h int) {
-	_, w = m.threadPanes()
-	h = m.bodyHeight()
-	if m.theme.Panes {
-		return max(w-2-m.theme.PanePadding, 1), max(h-2, 1)
-	}
-	return max(w-1, 1), h // less a column of left padding
-}
+// closeReader returns to the list.
+func (m *Model) closeReader() { m.reading = false }
 
 // scrollDetail handles the keys that scroll the detail pane, reporting
 // whether key was one of them.
@@ -79,66 +104,38 @@ func (m *Model) scrollDetail(key string) bool {
 	return true
 }
 
-// syncDetail brings the detail viewport up to date with the selection and
-// the layout.  It runs after every update.  A newly selected thread is
+// syncDetail brings the reader's viewport up to date with the selection
+// and the layout.  It runs after every update.  A newly selected thread is
 // shown from the top; the same thread, reloaded or resized, keeps its
 // place as far as it can.
 func (m *Model) syncDetail() {
-	if !m.detailVisible() {
+	if !m.reading {
 		return
 	}
-	w, h := m.detailInner()
-	m.detail.Width, m.detail.Height = w, h
 	t := m.selected()
-	id := ""
-	if t != nil {
-		id = t.ID
-	}
-	m.detail.SetContent(m.detailContent(t, w))
-	if id != m.detailID {
-		m.detail.GotoTop()
-		m.detailID = id
-	}
-}
-
-// detailTitle is the detail pane's frame title, with how far down it is
-// scrolled when there is more than fits.
-func (m *Model) detailTitle() string {
-	if m.detail.TotalLineCount() <= m.detail.Height {
-		return "detail"
-	}
-	return fmt.Sprintf("detail %d%%", int(m.detail.ScrollPercent()*100+0.5))
-}
-
-// detailContent renders t for a pane width cells wide.
-func (m *Model) detailContent(t *thread.Thread, width int) string {
 	if t == nil {
-		return ""
+		m.closeReader()
+		return
 	}
-	th := m.theme
-	var b strings.Builder
-	row := func(label, value string) {
-		fmt.Fprintf(&b, "%s %s\n", th.DetailLabel.Render(label), th.DetailBody.Render(value))
+	w := m.readerWidth()
+	m.detail.Width = w
+	m.detail.Height = max(m.bodyHeight()-m.readerHeaderRows(t), 1)
+	m.detail.SetContent(m.detailContent(t, w))
+	if t.ID != m.detailID {
+		m.detail.GotoTop()
+		m.detailID = t.ID
 	}
-	row("id:     ", t.ID)
-	row("state:  ", string(t.State))
-	row("created:", t.Created.Format("2006-01-02 15:04"))
-	if t.Closed != nil {
-		row("closed: ", t.Closed.Format("2006-01-02 15:04"))
+}
+
+// detailContent renders the body of t, less its title line, for a reader
+// width cells wide.
+func (m *Model) detailContent(t *thread.Thread, width int) string {
+	_, rest, _ := strings.Cut(strings.TrimLeft(t.Body, "\n"), "\n")
+	body := m.renderBody(rest, width)
+	if body == "" {
+		body = m.theme.Meta.Render("(no body)")
 	}
-	if t.Origin != "" {
-		row("origin: ", string(t.Origin))
-	}
-	if t.Session != "" {
-		row("session:", t.Session)
-	}
-	b.WriteString("\n")
-	title, rest, _ := strings.Cut(strings.TrimLeft(t.Body, "\n"), "\n")
-	b.WriteString(th.DetailTitle.Render(title))
-	if body := m.renderBody(rest, width); body != "" {
-		b.WriteString("\n\n" + body)
-	}
-	return lipgloss.NewStyle().Width(width).Render(b.String())
+	return lipgloss.NewStyle().Width(width).Render(body)
 }
 
 // commentHeader matches the line Thread.Append puts before each comment.

@@ -1,6 +1,6 @@
 // Package tui is the terminal browser for Loose Threads: a list of the
-// current project's threads with a detail pane, a project picker, and
-// single-key actions for the common edits.
+// current project's threads, a full-screen reader for one of them, a
+// project picker, and single-key actions for the common edits.
 package tui
 
 import (
@@ -45,7 +45,7 @@ type Model struct {
 	threads  []*thread.Thread
 
 	showClosed bool
-	reading    bool // the reader is open; it matters only below minDetailWidth
+	reading    bool // the reader is open, showing the selected thread
 	mode       mode
 	addAndEdit bool
 	noteTarget thread.State // the state a modeNote prompt will apply
@@ -130,6 +130,10 @@ func New(s *store.Store, start string) (*Model, error) {
 	m.list.SetShowHelp(false)
 	m.list.SetFilteringEnabled(true)
 	m.list.DisableQuitKeybindings()
+	// The component pages with the side arrows and h/l (and d/u, which
+	// are ours anyway); the side arrows open and close the reader here.
+	m.list.KeyMap.NextPage = key.NewBinding(key.WithKeys("pgdown", "f"))
+	m.list.KeyMap.PrevPage = key.NewBinding(key.WithKeys("pgup", "b"))
 
 	m.plist = list.New(nil, projectDelegate{m}, 0, 0)
 	m.plist.SetShowTitle(false)
@@ -449,8 +453,14 @@ func (m *Model) updateThreads(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, updateFiltering(&m.list, msg)
 	}
 
-	if m.detailVisible() && m.scrollDetail(msg.String()) {
-		return m, nil
+	if m.reading {
+		if m.scrollDetail(msg.String()) {
+			return m, nil
+		}
+		if isReaderExit(msg.String()) {
+			m.closeReader()
+			return m, nil
+		}
 	}
 
 	switch msg.String() {
@@ -459,18 +469,9 @@ func (m *Model) updateThreads(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "?":
 		m.mode = modeHelp
 		return m, nil
-	case "enter":
-		if m.width < minDetailWidth {
-			m.reading = true
-			m.layout()
-		}
+	case "enter", "right":
+		m.openReader()
 		return m, nil
-	case "esc":
-		if m.reading && m.width < minDetailWidth {
-			m.reading = false
-			m.layout()
-			return m, nil
-		}
 	case "r", "ctrl+r":
 		m.err = m.refresh()
 		return m, nil
@@ -572,6 +573,9 @@ func (m *Model) toggleState(target thread.State, note string) tea.Cmd {
 	}
 	if !t.IsOpen() {
 		delete(m.sticky, t.ID) // closed here, so it need not linger
+		// It is about to leave the list, and the reader would otherwise
+		// go on to show whichever thread took its place.
+		m.closeReader()
 	}
 	m.status = fmt.Sprintf("%s: %s", t.ID, t.State)
 	m.err = m.loadThreads()
@@ -731,6 +735,7 @@ func (m *Model) moveTo(i int) tea.Cmd {
 		return nil
 	}
 	delete(m.sticky, t.ID)
+	m.closeReader()
 	m.status = fmt.Sprintf("%s moved to %s", t.ID, to.DisplayName())
 	m.err = m.loadThreads()
 	m.pushLater()
@@ -881,8 +886,8 @@ func (m *Model) updateAdd(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 // Layout: a one-line header, an optional one-line warning, the body, and
-// a one-line footer.  When wide enough the body splits into the list and
-// a detail pane.
+// a one-line footer.  The body of the threads view is the list or the
+// reader, never both.  The picker and help views split when wide enough.
 
 const minDetailWidth = 100
 
@@ -942,7 +947,6 @@ func (m *Model) footerHeight() int {
 }
 
 // listWidth is the width of the left pane in the picker and help views.
-// The threads view uses threadPanes.
 func (m *Model) listWidth() int {
 	if m.width >= minDetailWidth {
 		return m.width / 2
@@ -951,12 +955,7 @@ func (m *Model) listWidth() int {
 }
 
 func (m *Model) layout() {
-	w, _ := m.threadPanes()
-	h := m.bodyHeight() - m.warningHeight()
-	if m.theme.Panes {
-		w, h = w-2-m.theme.PanePadding, h-2
-	}
-	m.list.SetSize(max(w, 1), max(h, 1))
+	m.list.SetSize(max(m.width, 1), max(m.bodyHeight()-m.warningHeight(), 1))
 	pw, ph := m.listWidth(), m.bodyHeight()
 	if m.theme.Panes {
 		pw, ph = pw-2-m.theme.PanePadding, ph-2
@@ -991,47 +990,25 @@ func (m *Model) View() string {
 		header += th.HeaderMeta.Render("  (showing closed)")
 	}
 
-	listW, detailW := m.threadPanes()
-	bodyH := m.bodyHeight()
-	var left, detail string
-	if listW > 0 {
-		left = m.listView(m.list)
-		if th.Panes {
-			left = m.box("threads", left, listW, bodyH-m.warningHeight(), true)
-		}
-		if box := m.warningBox(listW); box != "" {
-			left = lipgloss.JoinVertical(lipgloss.Left, box, left)
-		}
-	}
-	if detailW > 0 {
-		// The viewport is sized to the frame's interior (see syncDetail),
-		// not the frame; wrapping at the outer width and then squeezing
-		// produced ragged lines.
-		detail = m.detail.View()
-		if th.Panes {
-			detail = m.box(m.detailTitle(), detail, detailW, bodyH, false)
-		} else {
-			detail = lipgloss.NewStyle().PaddingLeft(1).Render(detail)
-		}
-	}
 	var body string
-	switch {
-	case detailW == 0:
-		body = left
-	case listW == 0:
-		body = detail
-	default:
-		body = lipgloss.JoinHorizontal(lipgloss.Top,
-			lipgloss.NewStyle().Width(listW).Render(left), " ", detail)
+	if m.reading {
+		body = m.readerView()
+	} else {
+		body = m.listView(m.list)
+		if box := m.warningBox(m.width); box != "" {
+			body = lipgloss.JoinVertical(lipgloss.Left, box, body)
+		}
 	}
 
-	keys := []string{"a: add", "A: add+edit", "c: comment", "e: edit", "d/D: done", "x/%: abandon",
-		"m: move", "!: closed", "p/[/]: project", filterHint(m.list), "?: help", "q: quit"}
-	switch {
-	case m.reading && m.width < minDetailWidth:
-		keys = append([]string{"j/k: thread", "↑↓: scroll", "esc: close"}, keys...)
-	case detailW == 0:
-		keys = append([]string{"enter: read"}, keys...)
+	// The footer names the keys for the everyday work; the rest are in
+	// the help, and the footer is cut off on narrow terminals anyway.
+	var keys []string
+	if m.reading {
+		keys = []string{"esc: back", "j/k: thread", "c: comment", "x/%: abandon", "d/D: done",
+			"e: edit", "?: more keys"}
+	} else {
+		keys = []string{"enter: read", filterHint(m.list), "c: comment", "x/%: abandon", "d/D: done",
+			"a: add", "p: project", "?: more keys"}
 	}
 	footer := m.footerKeys(keys...)
 	switch m.mode {
@@ -1204,11 +1181,11 @@ func (m *Model) frame(header, body, footer string) string {
 var helpSections = [][2]string{
 	{"", "Moving around"},
 	{"j / k", "move"},
-	{"↓ / ↑", "scroll detail (move, if none shown)"},
-	{"pgdn / pgup, space", "page the detail pane"},
-	{"home / end", "top / bottom of the detail pane"},
-	{"enter", "open the reader (narrow terminals)"},
-	{"esc", "close the reader"},
+	{"↓ / ↑", "move; in the reader, scroll"},
+	{"pgdn / pgup", "page; in the reader, space too"},
+	{"home / end", "first / last; top / bottom in the reader"},
+	{"enter, →", "read the thread"},
+	{"esc, ←", "back to the list"},
 	{"g / G", "first / last"},
 	{"/", "filter by title"},
 	{"ctrl-/", "clear the filter"},

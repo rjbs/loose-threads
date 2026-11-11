@@ -140,11 +140,14 @@ func TestListAndDetail(t *testing.T) {
 		fixture{projB, "Beta one", thread.Open},
 	)
 	checkView(t, "initial", m,
-		[]string{projA, "Alpha one", "Alpha two", "body of Alpha one", "state:   open"},
-		[]string{"Alpha closed", "Beta one"})
+		[]string{projA, "Alpha one", "Alpha two"},
+		[]string{"Alpha closed", "Beta one", "body of Alpha one"})
 
+	press(m, "enter")
+	checkView(t, "reading", m, []string{"body of Alpha one", "· open · created"}, []string{"Alpha two"})
 	press(m, "j")
 	checkView(t, "moved down", m, []string{"body of Alpha two"}, []string{"body of Alpha one"})
+	press(m, "esc")
 
 	press(m, "!")
 	checkView(t, "show closed", m, []string{"Alpha closed", "(showing closed)"}, nil)
@@ -209,7 +212,7 @@ func TestAdd(t *testing.T) {
 	typeText(m, "Brand new: item")
 	press(m, "enter")
 	checkState(t, "created", s, projA, "Brand new: item", thread.Open)
-	checkView(t, "selected after add", m, []string{"added ", "origin:  human"}, nil)
+	checkView(t, "selected after add", m, []string{"added "}, nil)
 	if got := m.selected().Title(); got != "Brand new: item" {
 		t.Errorf("selected %q after add", got)
 	}
@@ -298,7 +301,7 @@ func TestMoveThread(t *testing.T) {
 func TestPathIdentityWarning(t *testing.T) {
 	m, _ := newModel(t, "/Users/someone/code/thing", fixture{"/Users/someone/code/thing", "One", thread.Open})
 	checkView(t, "path warning", m, []string{warningGlyph + " project identified by path alone", "One"}, nil)
-	if got, want := m.list.Height(), m.bodyHeight()-3-frameRows(m); got != want {
+	if got, want := m.list.Height(), m.bodyHeight()-3; got != want {
 		t.Errorf("list height %d with a one-line warning box, want %d", got, want)
 	}
 	press(m, "p")
@@ -307,17 +310,9 @@ func TestPathIdentityWarning(t *testing.T) {
 
 	m2, _ := newModel(t, projA, fixture{projA, "One", thread.Open})
 	checkView(t, "remote identity has no warning", m2, nil, []string{"path alone", warningGlyph})
-	if got, want := m2.list.Height(), m2.bodyHeight()-frameRows(m2); got != want {
+	if got, want := m2.list.Height(), m2.bodyHeight(); got != want {
 		t.Errorf("list height %d without warnings, want %d", got, want)
 	}
-}
-
-// frameRows is how many rows a framed theme spends on the list's border.
-func frameRows(m *Model) int {
-	if m.theme.Panes {
-		return 2
-	}
-	return 0
 }
 
 // stripANSI removes color escapes so widths can be measured.
@@ -575,8 +570,8 @@ func checkIDShown(t *testing.T, name string, width int, title string) {
 
 func TestLongTitleKeepsID(t *testing.T) {
 	long := "A thread title " + strings.Repeat("that goes on ", 20)
-	checkIDShown(t, "narrow, list only", 60, long)
-	checkIDShown(t, "wide, beside detail", 120, long)
+	checkIDShown(t, "narrow", 60, long)
+	checkIDShown(t, "wide", 120, long)
 }
 
 // checkComment seeds one thread titled "Topic", presses keys, and asserts
@@ -683,43 +678,35 @@ func checkReader(t *testing.T, name string, width int, keys []string, wantAll, w
 }
 
 func TestReader(t *testing.T) {
-	// Wide: the detail pane is always there, and the arrows scroll it.
-	checkReader(t, "wide shows detail", 120, nil,
-		[]string{"First", "Second", "line01"}, []string{"enter: read"})
-	checkReader(t, "down scrolls", 120, downs(12),
-		[]string{"line04", "First"}, []string{"line01"})
-	checkReader(t, "end goes to the bottom", 120, []string{"end"},
-		[]string{"line60"}, []string{"line01"})
-	checkReader(t, "home goes back to the top", 120, []string{"end", "home"},
-		[]string{"line01"}, []string{"line60"})
-	checkReader(t, "space pages", 120, []string{" "},
-		nil, []string{"line01"})
-	checkReader(t, "j changes thread", 120, []string{"end", "j"},
-		[]string{"body of Second"}, []string{"line60"})
-	checkReader(t, "and back starts at the top", 120, []string{"end", "j", "k"},
-		[]string{"line01"}, []string{"line60"})
-	checkReader(t, "enter does not edit", 120, []string{"enter"},
-		[]string{"line01"}, nil)
-
-	// Narrow: hidden until enter, then beside the list.
-	checkReader(t, "narrow hides detail", 80, nil,
-		[]string{"First", "Second", "enter: read"}, []string{"line01"})
-	checkReader(t, "narrow down moves the list", 80, []string{"down", "enter"},
-		[]string{"body of Second"}, nil)
-	checkReader(t, "enter opens the reader", 80, []string{"enter"},
-		[]string{"First", "Second", "line01", "esc: close"}, nil)
-	checkReader(t, "down scrolls the reader", 80, append([]string{"enter"}, downs(12)...),
-		[]string{"line04"}, []string{"line01"})
-	checkReader(t, "j/k move with the reader open", 80, []string{"enter", "j"},
-		[]string{"body of Second"}, nil)
-	checkReader(t, "esc closes the reader", 80, []string{"enter", "esc"},
-		[]string{"First", "enter: read"}, []string{"line01"})
-
-	// Very narrow: the reader takes the whole width.
-	checkReader(t, "very narrow reader is full width", 60, []string{"enter"},
-		[]string{"line01", "id:      2026-09-04-"}, []string{"Second"})
-	checkReader(t, "j still changes thread", 60, []string{"enter", "j"},
-		[]string{"body of Second"}, []string{"line01"})
+	for _, w := range []int{60, 120} {
+		at := func(name string) string { return fmt.Sprintf("%s @%d", name, w) }
+		checkReader(t, at("list only"), w, nil,
+			[]string{"First", "Second", "enter: read"}, []string{"line01"})
+		checkReader(t, at("down moves the list"), w, []string{"down", "enter"},
+			[]string{"body of Second"}, nil)
+		checkReader(t, at("enter opens the reader"), w, []string{"enter"},
+			[]string{"First", "line01", "esc: back"}, []string{"Second", "enter: read"})
+		checkReader(t, at("right opens the reader"), w, []string{"right"},
+			[]string{"line01"}, []string{"Second"})
+		checkReader(t, at("down scrolls"), w, append([]string{"enter"}, downs(12)...),
+			[]string{"line07", "First"}, []string{"line01"})
+		checkReader(t, at("end goes to the bottom"), w, []string{"enter", "end"},
+			[]string{"line60", "First", "100%"}, []string{"line01"})
+		checkReader(t, at("home goes back to the top"), w, []string{"enter", "end", "home"},
+			[]string{"line01"}, []string{"line60"})
+		checkReader(t, at("space pages"), w, []string{"enter", " "},
+			nil, []string{"line01"})
+		checkReader(t, at("j changes thread"), w, []string{"enter", "end", "j"},
+			[]string{"body of Second"}, []string{"line60"})
+		checkReader(t, at("and back starts at the top"), w, []string{"enter", "end", "j", "k"},
+			[]string{"line01"}, []string{"line60"})
+		checkReader(t, at("esc closes the reader"), w, []string{"enter", "esc"},
+			[]string{"First", "Second", "enter: read"}, []string{"line01"})
+		checkReader(t, at("left closes the reader"), w, []string{"enter", "left"},
+			[]string{"First", "Second"}, []string{"line01"})
+		checkReader(t, at("closing returns to the list"), w, []string{"enter", "x"},
+			[]string{"Second", "enter: read"}, []string{"body of Second"})
+	}
 }
 
 func TestReaderMarkdown(t *testing.T) {
@@ -729,6 +716,7 @@ func TestReaderMarkdown(t *testing.T) {
 			"- an item\n- another\n\n"+
 			"**2026-11-08 14:05 (human):**\nA comment.\n\n"+
 			"**2026-11-08 15:00 (agent):**\nAnother.\n")
+	press(m, "enter")
 	checkView(t, "rendered", m,
 		[]string{"Some bold text and code.", "• an item", "• another",
 			"── 2026-11-08 14:05 · human ──", "A comment.",
