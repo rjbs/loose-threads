@@ -137,6 +137,26 @@ func (t *Thread) Title() string {
 	return ""
 }
 
+// SetTitle replaces the title, the first non-blank line of the body,
+// leaving the rest of the body as it was.  The title is trimmed, and must
+// not be blank or span lines.
+func (t *Thread) SetTitle(title string) error {
+	title = strings.TrimSpace(title)
+	if title == "" || strings.ContainsAny(title, "\r\n") {
+		return fmt.Errorf("thread: a title must be one non-blank line")
+	}
+	lines := strings.Split(t.Body, "\n")
+	for i, line := range lines {
+		if strings.TrimSpace(line) != "" {
+			lines[i] = title
+			t.Body = strings.Join(lines, "\n")
+			return nil
+		}
+	}
+	t.Body = title + "\n"
+	return nil
+}
+
 // SetState changes the state, maintaining Closed: set when leaving Open,
 // cleared when returning to it.
 func (t *Thread) SetState(s State, now time.Time) error {

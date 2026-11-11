@@ -34,6 +34,7 @@ const (
 	modeAdd
 	modeNote    // closing with a note
 	modeComment // appending a comment
+	modeRename  // retitling the thread named by renaming
 	modeHelp
 )
 
@@ -54,6 +55,10 @@ type Model struct {
 	// to.  It is an id, not a thread, because the list may reload while
 	// the comment is typed; the comment goes onto the reloaded thread.
 	commenting string
+
+	// renaming is the id of the thread a modeRename prompt will retitle,
+	// an id for the same reason commenting is.
+	renaming string
 
 	// drafts holds comments dismissed with esc, by thread id, so that an
 	// accidental esc loses nothing.
@@ -441,6 +446,8 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.updateNote(msg)
 		case modeComment:
 			return m.updateComment(msg)
+		case modeRename:
+			return m.updateRename(msg)
 		case modeHelp:
 			m.mode = modeThreads
 			return m, nil
@@ -539,6 +546,18 @@ func (m *Model) updateThreads(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, m.edit(t)
 		}
 		return m, nil
+	case "R":
+		t := m.selected()
+		if t == nil {
+			return m, nil
+		}
+		m.mode = modeRename
+		m.renaming = t.ID
+		m.input.Prompt = "new title: "
+		m.input.SetValue(t.Title())
+		m.input.CursorEnd()
+		m.layout()
+		return m, m.input.Focus()
 	case "y":
 		if t := m.selected(); t != nil {
 			if err := m.copy(t.ID); err != nil {
@@ -846,6 +865,50 @@ func (m *Model) updateComment(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, cmd
 }
 
+func (m *Model) updateRename(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "esc":
+		m.mode = modeThreads
+		m.input.Blur()
+		return m, nil
+	case "ctrl+c":
+		return m, tea.Quit
+	case "enter":
+		m.mode = modeThreads
+		m.input.Blur()
+		id, title := m.renaming, strings.TrimSpace(m.input.Value())
+		m.renaming = ""
+		var t *thread.Thread
+		for _, th := range m.threads {
+			if th.ID == id {
+				t = th
+			}
+		}
+		switch {
+		case t == nil:
+			m.err = fmt.Errorf("%s is no longer in this project", id)
+			return m, nil
+		case title == "" || title == t.Title():
+			return m, nil
+		}
+		if err := t.SetTitle(title); err != nil {
+			m.err = err
+			return m, nil
+		}
+		if err := m.store.Save(m.project(), t); err != nil {
+			m.err = err
+			return m, nil
+		}
+		m.status = id + ": renamed"
+		m.err = m.loadThreads()
+		m.pushLater()
+		return m, nil
+	}
+	var cmd tea.Cmd
+	m.input, cmd = m.input.Update(msg)
+	return m, cmd
+}
+
 func (m *Model) updateAdd(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "esc":
@@ -1039,6 +1102,8 @@ func (m *Model) View() string {
 		footer = th.Prompt.Render(m.input.View()) + th.Footer.Render("   (enter: save, esc: cancel)")
 	case modeNote:
 		footer = th.Prompt.Render(m.input.View()) + th.Footer.Render("   (enter: apply, esc: cancel)")
+	case modeRename:
+		footer = th.Prompt.Render(m.input.View()) + th.Footer.Render("   (enter: save, esc: cancel)")
 	case modeComment:
 		footer = th.Prompt.Render("comment on "+thread.Suffix(m.commenting)+":") +
 			th.Footer.Render("   (enter: save, ctrl-j: new line, esc: keep as draft)") +
@@ -1160,7 +1225,7 @@ func (m *Model) frame(header, body, footer string) string {
 	// Only the footer's first line is replaced or prefixed, so that a
 	// multi-line footer like the comment box keeps its height.
 	first, rest, multi := strings.Cut(footer, "\n")
-	prompting := m.mode == modeAdd || m.mode == modeNote || m.mode == modeComment
+	prompting := m.mode == modeAdd || m.mode == modeNote || m.mode == modeComment || m.mode == modeRename
 	if m.err != nil {
 		first = th.Error.Render(m.err.Error())
 	} else if m.status != "" && !prompting {
@@ -1198,6 +1263,7 @@ var helpSections = [][2]string{
 	{"A", "add and open in $EDITOR"},
 	{"c", "add a comment"},
 	{"e", "open in $EDITOR"},
+	{"R", "rename (retitle)"},
 	{"d", "mark done (again to reopen)"},
 	{"x", "mark abandoned (again to reopen)"},
 	{"D / %", "the same, after asking why"},

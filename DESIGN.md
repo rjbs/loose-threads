@@ -235,6 +235,7 @@ all projects, with hotkeys for the common edits:
   `lt append`; esc keeps the text as a draft rather than discarding it
 * close with a one-line note (`D`, `%`)
 * move a thread to another project (`m`, then pick one)
+* retitle a thread (`R`), with the current title to edit
 * copy the thread's id to the clipboard (`y`), to paste to an agent
   when asking it to take up the thread; with pbcopy, wl-copy, or xclip
   locally, and over ssh (or failing those) with OSC 52

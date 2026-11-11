@@ -72,6 +72,8 @@ func press(m *Model, keys ...string) tea.Cmd {
 			msg = tea.KeyMsg{Type: tea.KeyEsc}
 		case "down":
 			msg = tea.KeyMsg{Type: tea.KeyDown}
+		case "backspace":
+			msg = tea.KeyMsg{Type: tea.KeyBackspace}
 		case "ctrl+j":
 			msg = tea.KeyMsg{Type: tea.KeyCtrlJ}
 		case "alt+enter":
@@ -626,9 +628,9 @@ func TestLongTitleKeepsID(t *testing.T) {
 	checkIDShown(t, "wide", 120, long)
 }
 
-// checkComment seeds one thread titled "Topic", presses keys, and asserts
+// checkBodyAfter seeds one thread titled "Topic", presses keys, and asserts
 // the thread's stored body afterward.
-func checkComment(t *testing.T, name string, keys []string, wantBody string) {
+func checkBodyAfter(t *testing.T, name string, keys []string, wantBody string) {
 	t.Helper()
 	m, s := newModel(t, projA, fixture{projA, "Topic", thread.Open})
 	press(m, keys...)
@@ -649,18 +651,18 @@ func TestComment(t *testing.T) {
 	const orig = "Topic\n\nbody of Topic\n"
 	const hdr = "\n**2026-09-04 12:00 (human):**\n"
 
-	checkComment(t, "one line", []string{"c", "a remark", "enter"},
+	checkBodyAfter(t, "one line", []string{"c", "a remark", "enter"},
 		orig+hdr+"a remark\n")
-	checkComment(t, "ctrl-j and alt-enter make new lines",
+	checkBodyAfter(t, "ctrl-j and alt-enter make new lines",
 		[]string{"c", "one", "ctrl+j", "two", "alt+enter", "three", "enter"},
 		orig+hdr+"one\ntwo\nthree\n")
-	checkComment(t, "list keys are just text", []string{"c", "j", "k", "d", "enter"},
+	checkBodyAfter(t, "list keys are just text", []string{"c", "j", "k", "d", "enter"},
 		orig+hdr+"jkd\n")
-	checkComment(t, "esc changes nothing", []string{"c", "a remark", "esc"}, orig)
-	checkComment(t, "blank enter changes nothing", []string{"c", "  ", "enter"}, orig)
-	checkComment(t, "esc keeps a draft", []string{"c", "kept", "esc", "c", " more", "enter"},
+	checkBodyAfter(t, "esc changes nothing", []string{"c", "a remark", "esc"}, orig)
+	checkBodyAfter(t, "blank enter changes nothing", []string{"c", "  ", "enter"}, orig)
+	checkBodyAfter(t, "esc keeps a draft", []string{"c", "kept", "esc", "c", " more", "enter"},
 		orig+hdr+"kept more\n")
-	checkComment(t, "a saved comment leaves no draft",
+	checkBodyAfter(t, "a saved comment leaves no draft",
 		[]string{"c", "first", "enter", "c", "second", "enter"},
 		orig+hdr+"first\n"+hdr+"second\n")
 }
@@ -869,4 +871,23 @@ func TestCopyID(t *testing.T) {
 	checkCopy(t, "after moving", []string{"j", "y"}, 1, "copied 2026-09-05-")
 	checkCopy(t, "from the reader", []string{"j", "enter", "y"}, 1, "copied 2026-09-05-")
 	checkCopy(t, "y in a comment is text", []string{"c", "y"}, -1, "comment on")
+}
+
+func TestRename(t *testing.T) {
+	const orig = "Topic\n\nbody of Topic\n"
+	checkBodyAfter(t, "appended to", []string{"R", ": more", "enter"}, "Topic: more\n\nbody of Topic\n")
+	checkBodyAfter(t, "replaced", append(append([]string{"R"}, backspaces(5)...), "area: new", "enter"),
+		"area: new\n\nbody of Topic\n")
+	checkBodyAfter(t, "esc changes nothing", []string{"R", "xyz", "esc"}, orig)
+	checkBodyAfter(t, "blank changes nothing", append(append([]string{"R"}, backspaces(5)...), "enter"), orig)
+	checkBodyAfter(t, "from the reader", []string{"enter", "R", "!", "enter"}, "Topic!\n\nbody of Topic\n")
+	checkBodyAfter(t, "list keys are just text", []string{"R", "jkdx", "enter"}, "Topicjkdx\n\nbody of Topic\n")
+}
+
+func backspaces(n int) []string {
+	keys := make([]string, n)
+	for i := range keys {
+		keys[i] = "backspace"
+	}
+	return keys
 }
