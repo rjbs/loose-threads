@@ -229,7 +229,9 @@ all projects, with hotkeys for the common edits:
   above the scrolling body.  They once shared the screen when it was
   wide, but at half width the list truncated titles and the reader
   wrapped bodies into a narrow column.  For the same reason nothing is
-  framed: borders cost columns and separate nothing a gap cannot
+  framed: borders cost columns and separate nothing a gap cannot.  The
+  reader sets prose no wider than 80 columns, however wide the screen,
+  but lets tables use the full width
 * open the current thread in `$EDITOR`
 * append a comment without the editor (`c`), signed and dated like
   `lt append`; esc keeps the text as a draft rather than discarding it

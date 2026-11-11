@@ -989,3 +989,24 @@ func TestWideTableStaysWhole(t *testing.T) {
 		}
 	}
 }
+
+func TestTextWidthCapped(t *testing.T) {
+	m, _ := newModel(t, projA)
+	md := optionsBody + "\n| name | what it does |\n|---|---|\n| sync | " +
+		strings.Repeat("pulls and pushes ", 8) + "|\n\n" +
+		"**2026-11-08 14:05 (human):**\nA comment.\n"
+	widest, widestTable := 0, 0
+	for _, l := range strings.Split(stripANSI(m.renderBody(md, 200)), "\n") {
+		if strings.ContainsAny(l, "│┼") {
+			widestTable = max(widestTable, lipgloss.Width(l))
+		} else {
+			widest = max(widest, lipgloss.Width(l))
+		}
+	}
+	if widest > maxTextWidth || widest < maxTextWidth-10 {
+		t.Errorf("prose and dividers are %d wide at most, want just under %d", widest, maxTextWidth)
+	}
+	if widestTable <= maxTextWidth {
+		t.Errorf("table is %d wide at most, want it wider than %d", widestTable, maxTextWidth)
+	}
+}

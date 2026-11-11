@@ -22,6 +22,11 @@ import (
 // but at half width the list truncated titles and the reader wrapped
 // bodies into a narrow column, so neither was good to look at.
 
+// maxTextWidth is the widest the reader sets prose, its title, and its
+// comment dividers, however wide the terminal: lines much longer than
+// this are tiring to read.  Tables may use the full width.
+const maxTextWidth = 80
+
 // isReaderExit reports whether key leaves the reader for the list.
 func isReaderExit(key string) bool { return key == "esc" || key == "left" }
 
@@ -29,6 +34,7 @@ func isReaderExit(key string) bool { return key == "esc" || key == "left" }
 // wrapped to width, and a line of metadata.
 func (m *Model) readerHeader(t *thread.Thread, width int) string {
 	th := m.theme
+	width = min(width, maxTextWidth)
 	title := th.DetailTitle.Width(width).Render(t.Title())
 
 	parts := []string{thread.Suffix(t.ID), string(t.State)}
@@ -129,7 +135,7 @@ func (m *Model) syncDetail() {
 }
 
 // detailContent renders the body of t, less its title line, for a reader
-// width cells wide.
+// width cells wide.  Prose is set no wider than maxTextWidth.
 func (m *Model) detailContent(t *thread.Thread, width int) string {
 	_, rest, _ := strings.Cut(strings.TrimLeft(t.Body, "\n"), "\n")
 	body := m.renderBody(rest, width)
@@ -183,6 +189,7 @@ type mdKey struct {
 
 // divider is the rule drawn above a comment, naming when and by whom.
 func (m *Model) divider(when, who string, width int) string {
+	width = min(width, maxTextWidth)
 	label := "── " + when + " · " + who + " "
 	return m.theme.DetailLabel.Render(label + strings.Repeat("─", max(width-lipgloss.Width(label), 0)))
 }
@@ -207,7 +214,8 @@ func (m *Model) renderMarkdown(md string, width int) string {
 		if part.table {
 			s = trimBlankLines(m.glamour(part.text, width, width))
 		} else {
-			s = wrapRendered(m.glamour(part.text, 0, width), width)
+			w := min(width, maxTextWidth)
+			s = wrapRendered(m.glamour(part.text, 0, w), w)
 		}
 		out = append(out, s)
 	}
