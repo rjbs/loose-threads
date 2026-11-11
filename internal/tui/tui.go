@@ -946,21 +946,30 @@ func (m *Model) footerHeight() int {
 	return 1
 }
 
-// listWidth is the width of the left pane in the picker and help views.
-func (m *Model) listWidth() int {
-	if m.width >= minDetailWidth {
-		return m.width / 2
+// paneGap is the space between the two columns of the picker and help.
+const paneGap = 3
+
+// minPickerWidth leaves room in the picker for its filter line.
+const minPickerWidth = 36
+
+// pickerWidth is the width of the picker's project list.  When wide
+// enough for a preview beside it, the list takes only what its widest row
+// needs, up to half the screen, and the preview of thread titles (which
+// are what want the room) gets the rest.
+func (m *Model) pickerWidth() int {
+	if m.width < minDetailWidth {
+		return m.width
 	}
-	return m.width
+	w := minPickerWidth
+	for _, p := range m.projects {
+		w = max(w, m.projectRowWidth(p))
+	}
+	return min(w, m.width/2)
 }
 
 func (m *Model) layout() {
 	m.list.SetSize(max(m.width, 1), max(m.bodyHeight()-m.warningHeight(), 1))
-	pw, ph := m.listWidth(), m.bodyHeight()
-	if m.theme.Panes {
-		pw, ph = pw-2-m.theme.PanePadding, ph-2
-	}
-	m.plist.SetSize(max(pw, 1), max(ph, 1))
+	m.plist.SetSize(max(m.pickerWidth(), 1), max(m.bodyHeight(), 1))
 	m.input.Width = max(m.width-len(m.input.Prompt)-2, 10)
 	m.note.SetWidth(max(m.width, 10))
 }
@@ -981,7 +990,7 @@ func (m *Model) View() string {
 	header := th.Header.Render("no projects")
 	if p := m.project(); p != nil {
 		header = th.Header.Render(headerGlyph + p.DisplayName())
-		if p.Name != "" {
+		if showID(p) {
 			header += th.HeaderMeta.Render("  " + p.ID)
 		}
 		header += th.HeaderMeta.Render(fmt.Sprintf("  %d open", m.openCurrent()))
@@ -1028,18 +1037,10 @@ func (m *Model) View() string {
 // the emoji block proper, so its two-cell width is agreed on everywhere.
 const headerGlyph = " \U0001F9F5 "
 
-// box frames content as a titled pane, styled for focus or not.
-func (m *Model) box(title, content string, width, height int, focused bool) string {
-	th := m.theme
-	edge := th.PaneStyle
-	if focused {
-		edge = th.FocusStyle
-	}
-	titleStyle := th.PaneTitle
-	if th.TitleInBorderColor {
-		titleStyle = edge
-	}
-	return titledBox(title, content, width, height, th.PaneBorder, edge, titleStyle, th.PanePadding)
+// showID reports whether p's id is worth showing beside its name: when
+// the name is the one lt would have picked, the id only repeats it.
+func showID(p *store.Project) bool {
+	return p.Name != "" && p.Name != store.DefaultName(p.ID)
 }
 
 // listView renders a list without the blank line the component leaves
@@ -1071,23 +1072,13 @@ func (m *Model) listView(l list.Model) string {
 // highlighted project's open threads on the right.
 func (m *Model) viewPicker() string {
 	th := m.theme
-	listW, bodyH := m.listWidth(), m.bodyHeight()
+	listW := m.pickerWidth()
 
-	left := m.listView(m.plist)
-	if th.Panes {
-		left = m.box("projects", left, listW, bodyH, true)
-	}
-	body := left
+	body := m.listView(m.plist)
 	if m.width >= minDetailWidth {
-		detailW := m.width - listW - 1
-		var right string
-		if th.Panes {
-			right = m.viewPickerPreview(detailW - 2 - th.PanePadding)
-			right = m.box("threads", right, detailW, bodyH, false)
-		} else {
-			right = m.viewPickerPreview(detailW)
-		}
-		body = lipgloss.JoinHorizontal(lipgloss.Top, lipgloss.NewStyle().Width(listW).Render(left), " ", right)
+		previewW := m.width - listW - paneGap
+		body = lipgloss.JoinHorizontal(lipgloss.Top,
+			lipgloss.NewStyle().Width(listW+paneGap).Render(body), m.viewPickerPreview(previewW))
 	}
 
 	header := th.Header.Render(headerGlyph+"Loose Threads") + th.HeaderMeta.Render(fmt.Sprintf("  %d projects", len(m.projects)))
@@ -1108,7 +1099,7 @@ func (m *Model) viewPickerPreview(width int) string {
 	th := m.theme
 	var b strings.Builder
 	b.WriteString(th.DetailTitle.Render(it.p.DisplayName()))
-	if it.p.Name != "" {
+	if showID(it.p) {
 		b.WriteString(th.Meta.Render("  " + it.p.ID))
 	}
 	b.WriteString(th.Meta.Render(fmt.Sprintf("  %d open", it.open)))
@@ -1123,11 +1114,7 @@ func (m *Model) viewPickerPreview(width int) string {
 		line := th.Normal.Render(t.Title()) + th.Meta.Render("  "+thread.Suffix(t.ID))
 		b.WriteString(truncate(line, width) + "\n")
 	}
-	pad := 1
-	if th.Panes {
-		pad = 0
-	}
-	return lipgloss.NewStyle().Width(width).PaddingLeft(pad).Render(b.String())
+	return lipgloss.NewStyle().Width(width).Render(b.String())
 }
 
 // filterHint is the footer's filter key: how to start one, or how to
@@ -1238,25 +1225,14 @@ func (m *Model) viewHelp() string {
 	keys := b.String()
 	notes := th.Meta.Render(helpNotes)
 
-	bodyH := m.bodyHeight()
 	var body string
-	if m.width >= minDetailWidth {
-		// Keys on the left, notes on the right, like the other views.
-		listW := m.listWidth()
-		noteW := m.width - listW - 1
-		left, right := keys, notes
-		if th.Panes {
-			left = m.box("keys", keys, listW, bodyH, true)
-			right = m.box("about", lipgloss.NewStyle().Width(noteW-2-th.PanePadding).Render(notes), noteW, bodyH, false)
-		} else {
-			right = lipgloss.NewStyle().Width(noteW).PaddingLeft(1).Render(notes)
-		}
-		body = lipgloss.JoinHorizontal(lipgloss.Top, lipgloss.NewStyle().Width(listW).Render(left), " ", right)
+	if keysW := lipgloss.Width(keys); m.width >= keysW+paneGap+40 {
+		noteW := min(m.width-keysW-paneGap, 72)
+		body = lipgloss.JoinHorizontal(lipgloss.Top,
+			lipgloss.NewStyle().Width(keysW+paneGap).Render(keys),
+			lipgloss.NewStyle().Width(noteW).Render(notes))
 	} else {
 		body = keys + "\n" + lipgloss.NewStyle().Width(m.width).Render(notes)
-		if th.Panes {
-			body = m.box("help", body, m.width, bodyH, true)
-		}
 	}
 
 	header := th.Header.Render(headerGlyph+"help") + th.HeaderMeta.Render("  lt browse")
@@ -1371,18 +1347,32 @@ func (d projectDelegate) Render(w io.Writer, l list.Model, index int, item list.
 	} else {
 		line = th.Normal.Render(count + name)
 	}
-	if it.p.Name != "" {
-		line += th.Meta.Render("  " + it.p.ID)
-	}
-	if it.p.Collection != "" && it.p.Collection != store.LocalCollection {
-		line += th.Meta.Render("  [" + it.p.Collection + "]")
-	}
+	line += th.Meta.Render(projectMeta(it.p))
 	line = cursor + line
 	line = truncate(line, l.Width())
 	if sel && th.FullRow {
 		line = th.RowBackground.Width(l.Width()).Render(line)
 	}
 	fmt.Fprint(w, line)
+}
+
+// projectMeta is what follows a project's name in the picker: its id if
+// that says something the name does not, and its collection if synced.
+func projectMeta(p *store.Project) string {
+	var s string
+	if showID(p) {
+		s += "  " + p.ID
+	}
+	if p.Collection != "" && p.Collection != store.LocalCollection {
+		s += "  [" + p.Collection + "]"
+	}
+	return s
+}
+
+// projectRowWidth is how wide p's row in the picker is, untruncated.
+func (m *Model) projectRowWidth(p *store.Project) int {
+	return lipgloss.Width(m.theme.Cursor) + len("0000 ") +
+		lipgloss.Width(p.DisplayName()) + lipgloss.Width(projectMeta(p))
 }
 
 // Run starts the program on the terminal.

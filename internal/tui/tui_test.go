@@ -132,6 +132,42 @@ const (
 	projB = "github.com/rjbs/beta"
 )
 
+// nameA and nameB are the names the projects get, which is all the
+// browser shows of them unless renamed.
+var (
+	nameA = store.DefaultName(projA)
+	nameB = store.DefaultName(projB)
+)
+
+// checkHeader renames projA to name (unless empty), and checks the
+// header for the strings in wantAll and not those in wantNone.
+func checkHeader(t *testing.T, name string, rename string, wantAll, wantNone []string) {
+	t.Helper()
+	m, s := newModel(t, projA, fixture{projA, "One", thread.Open})
+	if rename != "" {
+		if err := s.RenameProject(projA, rename); err != nil {
+			t.Fatal(err)
+		}
+		m.Update(tickMsg{})
+	}
+	header, _, _ := strings.Cut(stripANSI(m.View()), "\n")
+	for _, w := range wantAll {
+		if !strings.Contains(header, w) {
+			t.Errorf("%s: header %q lacks %q", name, header, w)
+		}
+	}
+	for _, w := range wantNone {
+		if strings.Contains(header, w) {
+			t.Errorf("%s: header %q should not contain %q", name, header, w)
+		}
+	}
+}
+
+func TestHeaderShowsIDOnlyWhenRenamed(t *testing.T) {
+	checkHeader(t, "default name", "", []string{nameA}, []string{projA})
+	checkHeader(t, "renamed", "Alpha Project", []string{"Alpha Project", projA}, nil)
+}
+
 func TestListAndDetail(t *testing.T) {
 	m, _ := newModel(t, projA,
 		fixture{projA, "Alpha one", thread.Open},
@@ -140,7 +176,7 @@ func TestListAndDetail(t *testing.T) {
 		fixture{projB, "Beta one", thread.Open},
 	)
 	checkView(t, "initial", m,
-		[]string{projA, "Alpha one", "Alpha two"},
+		[]string{nameA, "Alpha one", "Alpha two"},
 		[]string{"Alpha closed", "Beta one", "body of Alpha one"})
 
 	press(m, "enter")
@@ -251,16 +287,16 @@ func TestProjectSwitching(t *testing.T) {
 		fixture{projB, "Beta two", thread.Done},
 	)
 	press(m, "]")
-	checkView(t, "next project", m, []string{projB, "Beta one"}, []string{"Alpha one", "Beta two"})
+	checkView(t, "next project", m, []string{nameB, "Beta one"}, []string{"Alpha one", "Beta two"})
 	press(m, "]")
-	checkView(t, "wraps", m, []string{projA}, nil)
+	checkView(t, "wraps", m, []string{nameA}, nil)
 	press(m, "[")
-	checkView(t, "previous", m, []string{projB}, nil)
+	checkView(t, "previous", m, []string{nameB}, nil)
 
 	press(m, "p")
 	checkView(t, "picker", m, []string{"projects", "1    " + store.DefaultName(projA), "1    " + store.DefaultName(projB)}, nil)
 	press(m, "k", "enter")
-	checkView(t, "picked", m, []string{projA, "Alpha one"}, nil)
+	checkView(t, "picked", m, []string{nameA, "Alpha one"}, nil)
 }
 
 func TestMoveThread(t *testing.T) {
@@ -284,7 +320,7 @@ func TestMoveThread(t *testing.T) {
 
 	press(m, "m", "j", "enter")
 	checkState(t, "moved", s, projB, "Alpha one", thread.Open)
-	checkView(t, "gone from alpha", m, []string{"moved to " + store.DefaultName(projB), "Alpha two", projA}, []string{"Alpha one"})
+	checkView(t, "gone from alpha", m, []string{"moved to " + store.DefaultName(projB), "Alpha two", nameA}, []string{"Alpha one"})
 	if m.mode != modeThreads {
 		t.Errorf("mode %d after move, want threads", m.mode)
 	}
@@ -473,7 +509,7 @@ func TestProjectSwitchResetsSticky(t *testing.T) {
 	checkView(t, "lingers", m, []string{"✓ Alpha one"}, nil)
 
 	press(m, "]", "[")
-	checkView(t, "gone after leaving and returning", m, []string{projA}, []string{"Alpha one"})
+	checkView(t, "gone after leaving and returning", m, []string{nameA}, []string{"Alpha one"})
 }
 
 // Filtering.
@@ -512,9 +548,9 @@ func TestFilter(t *testing.T) {
 	checkFilter(t, "project switch clears", append(applied, "]", "["), all, []string{"Filter:"})
 	checkFilter(t, "picker clears", append(applied, "p", "esc"), all, []string{"Filter:"})
 	checkFilter(t, "picker filter", []string{"p", "/", "b", "enter"},
-		[]string{projB, "Filter: b"}, []string{"1    " + projA})
+		[]string{nameB, "Filter: b"}, []string{"1    " + nameA})
 	checkFilter(t, "picker filter cleared on leaving", []string{"p", "/", "b", "enter", "esc", "p"},
-		[]string{projA, projB}, []string{"Filter:"})
+		[]string{nameA, nameB}, []string{"Filter:"})
 }
 
 func TestFilterSurvivesReload(t *testing.T) {

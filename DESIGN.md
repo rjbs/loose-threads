@@ -219,8 +219,12 @@ all projects, with hotkeys for the common edits:
 * add a new thread (title prompt, then optionally the editor)
 * read the current thread, its Markdown rendered by glamour with a
   style built from the theme, and each `lt append` comment set off by a
-  divider; the detail pane is always shown when the terminal is wide,
-  and opened with enter when it is not
+  divider.  The list always takes the whole width, and the reader (enter
+  or the right arrow) the whole screen, its title and metadata pinned
+  above the scrolling body.  They once shared the screen when it was
+  wide, but at half width the list truncated titles and the reader
+  wrapped bodies into a narrow column.  For the same reason nothing is
+  framed: borders cost columns and separate nothing a gap cannot
 * open the current thread in `$EDITOR`
 * append a comment without the editor (`c`), signed and dated like
   `lt append`; esc keeps the text as a draft rather than discarding it
