@@ -842,3 +842,31 @@ func TestListScrollsToSelection(t *testing.T) {
 	press(m, "g")
 	checkView(t, "back to top", m, []string{"Thread 01", "body of Thread 01"}, []string{"Thread 20"})
 }
+
+// checkCopy seeds two threads, presses keys, and checks what was copied
+// (the index of the thread whose id it should be, or -1 for nothing) and
+// that the view shows wantView.
+func checkCopy(t *testing.T, name string, keys []string, want int, wantView string) {
+	t.Helper()
+	m, s := newModel(t, projA, fixture{projA, "One", thread.Open}, fixture{projA, "Two", thread.Open})
+	var copied []string
+	m.copy = func(s string) error { copied = append(copied, s); return nil }
+	press(m, keys...)
+	p, _ := s.LookupProject(projA)
+	ths, _ := s.Threads(p)
+	var wantCopied []string
+	if want >= 0 {
+		wantCopied = []string{ths[want].ID}
+	}
+	if fmt.Sprint(copied) != fmt.Sprint(wantCopied) {
+		t.Errorf("%s: copied %q, want %q", name, copied, wantCopied)
+	}
+	checkView(t, name, m, []string{wantView}, nil)
+}
+
+func TestCopyID(t *testing.T) {
+	checkCopy(t, "from the list", []string{"y"}, 0, "copied 2026-09-04-")
+	checkCopy(t, "after moving", []string{"j", "y"}, 1, "copied 2026-09-05-")
+	checkCopy(t, "from the reader", []string{"j", "enter", "y"}, 1, "copied 2026-09-05-")
+	checkCopy(t, "y in a comment is text", []string{"c", "y"}, -1, "comment on")
+}

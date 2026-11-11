@@ -104,6 +104,9 @@ type Model struct {
 
 	theme Theme
 	now   func() time.Time
+
+	// copy puts text on the clipboard; tests replace it.
+	copy func(string) error
 }
 
 // SetTheme changes the theme.  Call before Run.
@@ -120,7 +123,7 @@ func (m *Model) SetSync(f func(collection string)) { m.sync = f }
 // that project is not in the store yet it is shown anyway, so that
 // browsing from a fresh checkout works; it is created on the first add.  An empty start selects the first project.
 func New(s *store.Store, start string) (*Model, error) {
-	m := &Model{store: s, now: time.Now, sticky: map[string]bool{}, drafts: map[string]string{}}
+	m := &Model{store: s, now: time.Now, copy: copyToClipboard, sticky: map[string]bool{}, drafts: map[string]string{}}
 	m.theme, _ = LookupTheme(DefaultTheme)
 	m.resetRendering()
 	m.detail = viewport.New(0, 0)
@@ -534,6 +537,15 @@ func (m *Model) updateThreads(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "e":
 		if t := m.selected(); t != nil {
 			return m, m.edit(t)
+		}
+		return m, nil
+	case "y":
+		if t := m.selected(); t != nil {
+			if err := m.copy(t.ID); err != nil {
+				m.err = fmt.Errorf("copying: %w", err)
+			} else {
+				m.status = "copied " + t.ID
+			}
 		}
 		return m, nil
 	}
@@ -1015,11 +1027,11 @@ func (m *Model) View() string {
 	// the help, and the footer is cut off on narrow terminals anyway.
 	var keys []string
 	if m.reading {
-		keys = []string{"esc: back", "j/k: thread", "c: comment", "x/%: abandon", "d/D: done",
-			"e: edit", "?: more keys"}
+		keys = []string{"esc: back", "j/k: thread", "y: copy id", "c: comment", "x/%: abandon",
+			"d/D: done", "e: edit", "?: more keys"}
 	} else {
-		keys = []string{"enter: read", filterHint(m.list), "c: comment", "x/%: abandon", "d/D: done",
-			"a: add", "p: project", "?: more keys"}
+		keys = []string{"enter: read", filterHint(m.list), "y: copy id", "c: comment", "x/%: abandon",
+			"d/D: done", "a: add", "p: project", "?: more keys"}
 	}
 	footer := m.footerKeys(keys...)
 	switch m.mode {
@@ -1190,6 +1202,7 @@ var helpSections = [][2]string{
 	{"x", "mark abandoned (again to reopen)"},
 	{"D / %", "the same, after asking why"},
 	{"m", "move to another project"},
+	{"y", "copy the id to the clipboard"},
 
 	{"", "The view"},
 	{"!", "show / hide closed threads"},
