@@ -9,6 +9,7 @@ import (
 	gansi "github.com/charmbracelet/glamour/ansi"
 	"github.com/charmbracelet/glamour/styles"
 	"github.com/charmbracelet/lipgloss"
+	xansi "github.com/charmbracelet/x/ansi"
 
 	"github.com/rjbs/loosethreads/internal/thread"
 )
@@ -135,7 +136,7 @@ func (m *Model) detailContent(t *thread.Thread, width int) string {
 	if body == "" {
 		body = m.theme.Meta.Render("(no body)")
 	}
-	return lipgloss.NewStyle().Width(width).Render(body)
+	return body
 }
 
 // commentHeader matches the line Thread.Append puts before each comment.
@@ -186,32 +187,111 @@ func (m *Model) divider(when, who string, width int) string {
 	return m.theme.DetailLabel.Render(label + strings.Repeat("─", max(width-lipgloss.Width(label), 0)))
 }
 
-// renderMarkdown renders md with glamour, or returns it as written if
-// glamour fails, so that a body is never hidden by a rendering problem.
+// renderMarkdown renders md with glamour and wraps it to width, or
+// returns it wrapped but otherwise as written if glamour fails, so that a
+// body is never hidden by a rendering problem.
+//
+// Glamour is asked not to wrap, because its wrapping is poor: it breaks
+// paragraphs at hyphens (so "-scope" can end up alone at the start of a
+// line), sometimes overruns the width by a cell or two, and then wraps the
+// whole document a second time at punctuation.  wrapRendered does it
+// instead.  -- claude, 2026-11-10
 func (m *Model) renderMarkdown(md string, width int) string {
-	r, ok := m.renderers[width]
-	if !ok {
-		var err error
-		r, err = glamour.NewTermRenderer(
+	if m.renderer == nil {
+		r, err := glamour.NewTermRenderer(
 			glamour.WithStyles(markdownStyle(m.theme)),
-			glamour.WithWordWrap(width),
+			glamour.WithWordWrap(0),
 			glamour.WithColorProfile(lipgloss.ColorProfile()),
 		)
 		if err != nil {
-			return md
+			return wrapRendered(md, width)
 		}
-		m.renderers[width] = r
+		m.renderer = r
 	}
-	out, err := r.Render(md)
+	out, err := m.renderer.Render(md)
 	if err != nil {
-		return md
+		return wrapRendered(md, width)
 	}
-	return strings.Trim(out, "\n")
+	return wrapRendered(strings.Trim(out, "\n"), width)
 }
 
-// resetRendering drops cached renderers and output, for a theme change.
+// hangingPrefix matches what begins a rendered line and should hang to
+// the left of its continuation lines: indentation, blockquote bars, and a
+// list item's bullet, number, or checkbox.
+var hangingPrefix = regexp.MustCompile(`^[ │]*(?:(?:•|\d+\.|\[[ ✓]\]) +)?`)
+
+// wrapRendered wraps each line of s, which may hold ANSI styling, to width
+// cells, breaking only at spaces.  A line's continuation lines are
+// indented to where its text began, keeping any blockquote bars, so that a
+// list item's text lines up under its first word.
+func wrapRendered(s string, width int) string {
+	var out []string
+	for _, line := range strings.Split(s, "\n") {
+		line = strings.TrimRight(line, " ")
+		if xansi.StringWidth(line) <= width {
+			out = append(out, line)
+			continue
+		}
+		n := lipgloss.Width(hangingPrefix.FindString(xansi.Strip(line)))
+		if n > width/2 {
+			n = 0 // a deep indent would leave too little room; don't hang
+		}
+		head, rest := xansi.Cut(line, 0, n), xansi.TruncateLeft(line, n, "")
+		indent := strings.Map(func(r rune) rune {
+			if r == '│' {
+				return r
+			}
+			return ' '
+		}, xansi.Strip(head))
+		for i, l := range fill(rest, width-n) {
+			if i == 0 {
+				out = append(out, head+l)
+			} else {
+				out = append(out, indent+l)
+			}
+		}
+	}
+	return strings.Join(out, "\n")
+}
+
+// fill breaks s, which may hold ANSI styling, into lines of at most width
+// cells, greedily, at spaces only.  A word wider than width gets a line of
+// its own, cut into pieces.
+func fill(s string, width int) []string {
+	var lines []string
+	var line string
+	for _, word := range strings.Split(s, " ") {
+		if xansi.Strip(word) == "" {
+			continue // a run of spaces, or styling around nothing
+		}
+		switch w := xansi.StringWidth(word); {
+		case line == "" && w <= width:
+			line = word
+		case line != "" && xansi.StringWidth(line)+1+w <= width:
+			line += " " + word
+		default:
+			if line != "" {
+				lines = append(lines, line)
+				line = ""
+			}
+			if w <= width {
+				line = word
+				continue
+			}
+			pieces := strings.Split(xansi.Hardwrap(word, width, false), "\n")
+			lines = append(lines, pieces[:len(pieces)-1]...)
+			line = pieces[len(pieces)-1]
+		}
+	}
+	if line != "" {
+		lines = append(lines, line)
+	}
+	return lines
+}
+
+// resetRendering drops the renderer and cached output, for a theme change.
 func (m *Model) resetRendering() {
-	m.renderers = map[int]*glamour.TermRenderer{}
+	m.renderer = nil
 	m.mdCache = map[mdKey]string{}
 }
 

@@ -891,3 +891,48 @@ func backspaces(n int) []string {
 	}
 	return keys
 }
+
+func checkWrap(t *testing.T, name, s string, width int, want ...string) {
+	t.Helper()
+	if got := wrapRendered(s, width); got != strings.Join(want, "\n") {
+		t.Errorf("%s: wrapped to %d\n%s\nwant\n%s", name, width, got, strings.Join(want, "\n"))
+	}
+}
+
+func TestWrapRendered(t *testing.T) {
+	checkWrap(t, "short lines alone", "one\n\ntwo", 10, "one", "", "two")
+	checkWrap(t, "breaks at spaces, not hyphens", "run lt list -scope all now", 16,
+		"run lt list", "-scope all now")
+	checkWrap(t, "trailing padding ignored", "fits     ", 4, "fits")
+	checkWrap(t, "bullet hangs", "• an item that wraps", 12, "• an item", "  that wraps")
+	checkWrap(t, "nested bullet hangs", "  • an item that wraps", 14, "  • an item", "    that wraps")
+	checkWrap(t, "numbered item hangs", "1. an item that wraps", 13, "1. an item", "   that wraps")
+	checkWrap(t, "quote bar repeats", "│ quoted words here", 10, "│ quoted", "│ words", "│ here")
+	checkWrap(t, "long word cut", "a abcdefghij b", 4, "a", "abcd", "efgh", "ij b")
+	checkWrap(t, "styling kept", "\x1b[1mbold words\x1b[0m here", 10,
+		"\x1b[1mbold words\x1b[0m", "here")
+}
+
+// The body that showed the old wrapping's faults: one paragraph, with
+// options like "-scope" and "-project" in it.
+const optionsBody = "A project in the local collection never syncs, so once abandoned it lingers in the cache forever: it shows in the browser's project picker and 'lt list -scope all', and unlike the old Markdown store there is no directory to rm. Idea: a command like 'lt drop-project -project ID' that deletes a local project and its threads, limited to local at first (in a synced collection, deleting destroys it for every machine and client, a much larger blast radius), and requiring an explicit -project ID since a path-identified project's directory is likely gone.\n"
+
+func TestReaderWrapsWithinWidth(t *testing.T) {
+	m, _ := newModel(t, projA)
+	for w := 40; w <= 200; w++ {
+		lines := strings.Split(stripANSI(m.renderBody(optionsBody, w)), "\n")
+		words := 0
+		for _, l := range lines {
+			if lipgloss.Width(l) > w {
+				t.Errorf("@%d: line is %d wide: %q", w, lipgloss.Width(l), l)
+			}
+			if strings.HasSuffix(l, " -") || strings.HasPrefix(l, "scope") {
+				t.Errorf("@%d: an option is split: %q", w, l)
+			}
+			words += len(strings.Fields(l))
+		}
+		if want := len(strings.Fields(optionsBody)); words != want {
+			t.Errorf("@%d: %d words, want %d", w, words, want)
+		}
+	}
+}

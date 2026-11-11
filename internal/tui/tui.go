@@ -100,8 +100,8 @@ type Model struct {
 	detail   viewport.Model
 	detailID string
 
-	renderers map[int]*glamour.TermRenderer // by wrap width
-	mdCache   map[mdKey]string
+	renderer *glamour.TermRenderer // made on first use; see renderMarkdown
+	mdCache  map[mdKey]string
 
 	width, height int
 	status        string
