@@ -8,9 +8,11 @@ import (
 )
 
 // Theme collects everything about the browser's appearance that is a
-// matter of taste: colors, the selection treatment, and whether the panes
-// are framed.  Layout logic reads only the few structural fields (Panes,
-// FullRow); everything else is a style applied at render time.
+// matter of taste: colors and the selection treatment.  Layout logic reads
+// only the one structural field, FullRow; everything else is a style
+// applied at render time.  Themes once also chose whether to frame the
+// panes, but the browser has had one column since, and a frame around the
+// whole screen only cost columns.
 type Theme struct {
 	Name string
 
@@ -47,18 +49,6 @@ type Theme struct {
 
 	// Warning box.
 	WarningBox lipgloss.Style
-
-	// Panes: frame the list and detail with borders and titles.
-	Panes       bool
-	PaneBorder  lipgloss.Border
-	PaneStyle   lipgloss.Style // border of an unfocused pane
-	FocusStyle  lipgloss.Style // border of the focused (list) pane
-	PaneTitle   lipgloss.Style
-	PanePadding int
-	// TitleInBorderColor draws each pane's title in its border's style
-	// instead of PaneTitle, so titles read as labels on the frame rather
-	// than as headings competing with the header and section titles.
-	TitleInBorderColor bool
 }
 
 var themes = map[string]Theme{}
@@ -156,9 +146,8 @@ func init() {
 			BorderForeground(c("167")).Foreground(c("255")).Bold(true).PaddingLeft(1),
 	})
 
-	// charm: how Charm's own apps look.  Rounded frames around both
-	// panes, a pink gutter bar marking the selection, purple titles,
-	// generous padding.
+	// charm: how Charm's own apps look.  A pink gutter bar marking the
+	// selection, purple titles.
 	pink := c("212")
 	purple := c("99")
 	registerTheme(Theme{
@@ -186,17 +175,10 @@ func init() {
 		Prompt:       lipgloss.NewStyle().Foreground(pink),
 		WarningBox: lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).
 			BorderForeground(c("203")).Foreground(c("255")).Bold(true).PaddingLeft(1),
-		Panes:       true,
-		PaneBorder:  lipgloss.RoundedBorder(),
-		PaneStyle:   lipgloss.NewStyle().Foreground(c("240")),
-		FocusStyle:  lipgloss.NewStyle().Foreground(purple),
-		PaneTitle:   lipgloss.NewStyle().Bold(true).Foreground(purple),
-		PanePadding: 1,
 	})
 
-	// lazy: after lazygit.  Thin square frames with titles in the border,
-	// a green border on the focused pane, a blue tinted bar for the
-	// selection, and nearly everything else in the terminal's default
+	// lazy: after lazygit.  A blue tinted bar for the selection, green
+	// keys, and nearly everything else in the terminal's default
 	// foreground.
 	green := c("2")
 	registerTheme(Theme{
@@ -226,24 +208,18 @@ func init() {
 		Prompt:        lipgloss.NewStyle().Foreground(green),
 		WarningBox: lipgloss.NewStyle().Border(lipgloss.NormalBorder()).
 			BorderForeground(c("1")).Foreground(c("15")).Bold(true).PaddingLeft(1),
-		Panes:      true,
-		PaneBorder: lipgloss.NormalBorder(),
-		PaneStyle:  faint,
-		FocusStyle: lipgloss.NewStyle().Foreground(green),
-		PaneTitle:  lipgloss.NewStyle().Bold(true),
 	})
 }
 
 func init() {
-	// manxome: the palette of rjbs's Vim colorscheme of the same name, on
-	// the charm layout.  Yellow for titles and the selection's gutter bar,
+	// manxome: the palette of rjbs's Vim colorscheme of the same name,
+	// with charm's gutter bar.  Yellow for titles and the selection's gutter bar,
 	// cyan for structure, bright white for the selected title, green and
 	// red for done and abandoned, grey for what can be ignored.  Plain ANSI colors, so it follows whatever
 	// the terminal's palette makes of them.
 	yellow := c("11")
 	cyan := c("6")
 	brightCyan := c("14")
-	brightBlue := c("12")
 	green := c("10")
 	red := c("9")
 	grey := c("8")
@@ -274,41 +250,5 @@ func init() {
 		Prompt:       lipgloss.NewStyle().Foreground(yellow),
 		WarningBox: lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).
 			BorderForeground(c("214")).Foreground(white).Bold(true).PaddingLeft(1),
-		Panes:              true,
-		PaneBorder:         lipgloss.RoundedBorder(),
-		PaneStyle:          lipgloss.NewStyle().Foreground(cyan),
-		FocusStyle:         lipgloss.NewStyle().Foreground(brightBlue),
-		PaneTitle:          lipgloss.NewStyle().Foreground(cyan),
-		PanePadding:        1,
-		TitleInBorderColor: true,
 	})
-}
-
-// titledBox frames content in a border of the given outer width and
-// height, with title embedded in the top edge, lazygit style.
-func titledBox(title, content string, width, height int, border lipgloss.Border, edge, titleStyle lipgloss.Style, padding int) string {
-	innerW := max(width-2, 1)
-	innerH := max(height-2, 1)
-
-	var top string
-	if title != "" {
-		t := " " + title + " "
-		if lipgloss.Width(t) > innerW-2 {
-			t = truncate(t, innerW-2)
-		}
-		top = edge.Render(border.TopLeft+border.Top) + titleStyle.Render(t) +
-			edge.Render(strings.Repeat(border.Top, max(innerW-1-lipgloss.Width(t), 0))+border.TopRight)
-	} else {
-		top = edge.Render(border.TopLeft + strings.Repeat(border.Top, innerW) + border.TopRight)
-	}
-	bottom := edge.Render(border.BottomLeft + strings.Repeat(border.Bottom, innerW) + border.BottomRight)
-
-	body := lipgloss.NewStyle().Width(innerW).Height(innerH).MaxHeight(innerH).PaddingLeft(padding).Render(content)
-	var b strings.Builder
-	b.WriteString(top)
-	for _, line := range strings.Split(body, "\n") {
-		b.WriteString("\n" + edge.Render(border.Left) + lipgloss.NewStyle().Width(innerW).MaxWidth(innerW).Render(line) + edge.Render(border.Right))
-	}
-	b.WriteString("\n" + bottom)
-	return b.String()
 }

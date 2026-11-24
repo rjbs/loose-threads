@@ -211,6 +211,11 @@ all projects, with hotkeys for the common edits:
 
 * move between threads and projects; the project picker is itself
   two-pane, previewing the highlighted project's open threads
+* each row in the list leads with the thread's id, in a column of its
+  own so that it is never truncated and every title starts at the same
+  place, and ends with the thread's age; the selected row grows to show
+  who recorded the thread, how much discussion it has had, and the first
+  couple of lines of its body, so skimming needs no trip to the reader
 * outside any git repository, open on the picker rather than invent a
   path-identified project (threads for non-repositories are unsupported
   until someone needs them)
@@ -219,13 +224,23 @@ all projects, with hotkeys for the common edits:
 * add a new thread (title prompt, then optionally the editor)
 * read the current thread, its Markdown rendered by glamour with a
   style built from the theme, and each `lt append` comment set off by a
-  divider; the detail pane is always shown when the terminal is wide,
-  and opened with enter when it is not
+  divider.  The list always takes the whole width, and the reader (enter
+  or the right arrow) the whole screen, its title and metadata pinned
+  above the scrolling body.  They once shared the screen when it was
+  wide, but at half width the list truncated titles and the reader
+  wrapped bodies into a narrow column.  For the same reason nothing is
+  framed: borders cost columns and separate nothing a gap cannot.  The
+  reader sets prose no wider than 80 columns, however wide the screen,
+  but lets tables use the full width
 * open the current thread in `$EDITOR`
 * append a comment without the editor (`c`), signed and dated like
   `lt append`; esc keeps the text as a draft rather than discarding it
 * close with a one-line note (`D`, `%`)
 * move a thread to another project (`m`, then pick one)
+* retitle a thread (`R`), with the current title to edit
+* copy the thread's id to the clipboard (`y`), to paste to an agent
+  when asking it to take up the thread; with pbcopy, wl-copy, or xclip
+  locally, and over ssh (or failing those) with OSC 52
 
 When opening a thread in Vim the invocation can position the cursor on
 the title line, so the frontmatter-first layout costs nothing.

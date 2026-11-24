@@ -1,6 +1,6 @@
 // Package tui is the terminal browser for Loose Threads: a list of the
-// current project's threads with a detail pane, a project picker, and
-// single-key actions for the common edits.
+// current project's threads, a full-screen reader for one of them, a
+// project picker, and single-key actions for the common edits.
 package tui
 
 import (
@@ -34,6 +34,7 @@ const (
 	modeAdd
 	modeNote    // closing with a note
 	modeComment // appending a comment
+	modeRename  // retitling the thread named by renaming
 	modeHelp
 )
 
@@ -45,7 +46,7 @@ type Model struct {
 	threads  []*thread.Thread
 
 	showClosed bool
-	reading    bool // the reader is open; it matters only below minDetailWidth
+	reading    bool // the reader is open, showing the selected thread
 	mode       mode
 	addAndEdit bool
 	noteTarget thread.State // the state a modeNote prompt will apply
@@ -54,6 +55,10 @@ type Model struct {
 	// to.  It is an id, not a thread, because the list may reload while
 	// the comment is typed; the comment goes onto the reloaded thread.
 	commenting string
+
+	// renaming is the id of the thread a modeRename prompt will retitle,
+	// an id for the same reason commenting is.
+	renaming string
 
 	// drafts holds comments dismissed with esc, by thread id, so that an
 	// accidental esc loses nothing.
@@ -84,17 +89,18 @@ type Model struct {
 	// editing is the edit in progress in the external editor, if any.
 	editing *editor.Session
 
-	list  list.Model // threads of the current project
-	plist list.Model // project picker
-	input textinput.Model
-	note  textarea.Model // the comment box
+	list    list.Model // threads of the current project
+	listTop int        // the first row of list shown; see scrollList
+	plist   list.Model // project picker
+	input   textinput.Model
+	note    textarea.Model // the comment box
 
 	// detail is the detail pane's viewport; detailID is the thread it
 	// last showed, so a change of selection can scroll back to the top.
 	detail   viewport.Model
 	detailID string
 
-	renderers map[int]*glamour.TermRenderer // by wrap width
+	renderers map[int]*glamour.TermRenderer // by wrap width; see renderMarkdown
 	mdCache   map[mdKey]string
 
 	width, height int
@@ -103,6 +109,9 @@ type Model struct {
 
 	theme Theme
 	now   func() time.Time
+
+	// copy puts text on the clipboard; tests replace it.
+	copy func(string) error
 }
 
 // SetTheme changes the theme.  Call before Run.
@@ -119,17 +128,21 @@ func (m *Model) SetSync(f func(collection string)) { m.sync = f }
 // that project is not in the store yet it is shown anyway, so that
 // browsing from a fresh checkout works; it is created on the first add.  An empty start selects the first project.
 func New(s *store.Store, start string) (*Model, error) {
-	m := &Model{store: s, now: time.Now, sticky: map[string]bool{}, drafts: map[string]string{}}
+	m := &Model{store: s, now: time.Now, copy: copyToClipboard, sticky: map[string]bool{}, drafts: map[string]string{}}
 	m.theme, _ = LookupTheme(DefaultTheme)
 	m.resetRendering()
 	m.detail = viewport.New(0, 0)
 
-	m.list = list.New(nil, threadDelegate{m}, 0, 0)
+	m.list = list.New(nil, threadDelegate{}, 0, 0)
 	m.list.SetShowTitle(false)
 	m.list.SetShowStatusBar(false)
 	m.list.SetShowHelp(false)
 	m.list.SetFilteringEnabled(true)
 	m.list.DisableQuitKeybindings()
+	// The component pages with the side arrows and h/l (and d/u, which
+	// are ours anyway); the side arrows open and close the reader here.
+	m.list.KeyMap.NextPage = key.NewBinding(key.WithKeys("pgdown", "f"))
+	m.list.KeyMap.PrevPage = key.NewBinding(key.WithKeys("pgup", "b"))
 
 	m.plist = list.New(nil, projectDelegate{m}, 0, 0)
 	m.plist.SetShowTitle(false)
@@ -397,6 +410,7 @@ type editorDoneMsg struct{ err error }
 // Update implements tea.Model.
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	model, cmd := m.update(msg)
+	m.scrollList()
 	m.syncDetail()
 	return model, cmd
 }
@@ -432,6 +446,8 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.updateNote(msg)
 		case modeComment:
 			return m.updateComment(msg)
+		case modeRename:
+			return m.updateRename(msg)
 		case modeHelp:
 			m.mode = modeThreads
 			return m, nil
@@ -449,8 +465,14 @@ func (m *Model) updateThreads(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, updateFiltering(&m.list, msg)
 	}
 
-	if m.detailVisible() && m.scrollDetail(msg.String()) {
-		return m, nil
+	if m.reading {
+		if m.scrollDetail(msg.String()) {
+			return m, nil
+		}
+		if isReaderExit(msg.String()) {
+			m.closeReader()
+			return m, nil
+		}
 	}
 
 	switch msg.String() {
@@ -459,18 +481,9 @@ func (m *Model) updateThreads(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "?":
 		m.mode = modeHelp
 		return m, nil
-	case "enter":
-		if m.width < minDetailWidth {
-			m.reading = true
-			m.layout()
-		}
+	case "enter", "right":
+		m.openReader()
 		return m, nil
-	case "esc":
-		if m.reading && m.width < minDetailWidth {
-			m.reading = false
-			m.layout()
-			return m, nil
-		}
 	case "r", "ctrl+r":
 		m.err = m.refresh()
 		return m, nil
@@ -533,6 +546,27 @@ func (m *Model) updateThreads(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, m.edit(t)
 		}
 		return m, nil
+	case "R":
+		t := m.selected()
+		if t == nil {
+			return m, nil
+		}
+		m.mode = modeRename
+		m.renaming = t.ID
+		m.input.Prompt = "new title: "
+		m.input.SetValue(t.Title())
+		m.input.CursorEnd()
+		m.layout()
+		return m, m.input.Focus()
+	case "y":
+		if t := m.selected(); t != nil {
+			if err := m.copy(t.ID); err != nil {
+				m.err = fmt.Errorf("copying: %w", err)
+			} else {
+				m.status = "copied " + t.ID
+			}
+		}
+		return m, nil
 	}
 
 	var cmd tea.Cmd
@@ -572,6 +606,9 @@ func (m *Model) toggleState(target thread.State, note string) tea.Cmd {
 	}
 	if !t.IsOpen() {
 		delete(m.sticky, t.ID) // closed here, so it need not linger
+		// It is about to leave the list, and the reader would otherwise
+		// go on to show whichever thread took its place.
+		m.closeReader()
 	}
 	m.status = fmt.Sprintf("%s: %s", t.ID, t.State)
 	m.err = m.loadThreads()
@@ -731,6 +768,7 @@ func (m *Model) moveTo(i int) tea.Cmd {
 		return nil
 	}
 	delete(m.sticky, t.ID)
+	m.closeReader()
 	m.status = fmt.Sprintf("%s moved to %s", t.ID, to.DisplayName())
 	m.err = m.loadThreads()
 	m.pushLater()
@@ -827,6 +865,50 @@ func (m *Model) updateComment(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, cmd
 }
 
+func (m *Model) updateRename(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "esc":
+		m.mode = modeThreads
+		m.input.Blur()
+		return m, nil
+	case "ctrl+c":
+		return m, tea.Quit
+	case "enter":
+		m.mode = modeThreads
+		m.input.Blur()
+		id, title := m.renaming, strings.TrimSpace(m.input.Value())
+		m.renaming = ""
+		var t *thread.Thread
+		for _, th := range m.threads {
+			if th.ID == id {
+				t = th
+			}
+		}
+		switch {
+		case t == nil:
+			m.err = fmt.Errorf("%s is no longer in this project", id)
+			return m, nil
+		case title == "" || title == t.Title():
+			return m, nil
+		}
+		if err := t.SetTitle(title); err != nil {
+			m.err = err
+			return m, nil
+		}
+		if err := m.store.Save(m.project(), t); err != nil {
+			m.err = err
+			return m, nil
+		}
+		m.status = id + ": renamed"
+		m.err = m.loadThreads()
+		m.pushLater()
+		return m, nil
+	}
+	var cmd tea.Cmd
+	m.input, cmd = m.input.Update(msg)
+	return m, cmd
+}
+
 func (m *Model) updateAdd(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "esc":
@@ -881,8 +963,8 @@ func (m *Model) updateAdd(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 // Layout: a one-line header, an optional one-line warning, the body, and
-// a one-line footer.  When wide enough the body splits into the list and
-// a detail pane.
+// a one-line footer.  The body of the threads view is the list or the
+// reader, never both.  The picker and help views split when wide enough.
 
 const minDetailWidth = 100
 
@@ -941,27 +1023,30 @@ func (m *Model) footerHeight() int {
 	return 1
 }
 
-// listWidth is the width of the left pane in the picker and help views.
-// The threads view uses threadPanes.
-func (m *Model) listWidth() int {
-	if m.width >= minDetailWidth {
-		return m.width / 2
+// paneGap is the space between the two columns of the picker and help.
+const paneGap = 3
+
+// minPickerWidth leaves room in the picker for its filter line.
+const minPickerWidth = 36
+
+// pickerWidth is the width of the picker's project list.  When wide
+// enough for a preview beside it, the list takes only what its widest row
+// needs, up to half the screen, and the preview of thread titles (which
+// are what want the room) gets the rest.
+func (m *Model) pickerWidth() int {
+	if m.width < minDetailWidth {
+		return m.width
 	}
-	return m.width
+	w := minPickerWidth
+	for _, p := range m.projects {
+		w = max(w, m.projectRowWidth(p))
+	}
+	return min(w, m.width/2)
 }
 
 func (m *Model) layout() {
-	w, _ := m.threadPanes()
-	h := m.bodyHeight() - m.warningHeight()
-	if m.theme.Panes {
-		w, h = w-2-m.theme.PanePadding, h-2
-	}
-	m.list.SetSize(max(w, 1), max(h, 1))
-	pw, ph := m.listWidth(), m.bodyHeight()
-	if m.theme.Panes {
-		pw, ph = pw-2-m.theme.PanePadding, ph-2
-	}
-	m.plist.SetSize(max(pw, 1), max(ph, 1))
+	m.list.SetSize(max(m.width, 1), max(m.bodyHeight()-m.warningHeight(), 1))
+	m.plist.SetSize(max(m.pickerWidth(), 1), max(m.bodyHeight(), 1))
 	m.input.Width = max(m.width-len(m.input.Prompt)-2, 10)
 	m.note.SetWidth(max(m.width, 10))
 }
@@ -982,7 +1067,7 @@ func (m *Model) View() string {
 	header := th.Header.Render("no projects")
 	if p := m.project(); p != nil {
 		header = th.Header.Render(headerGlyph + p.DisplayName())
-		if p.Name != "" {
+		if showID(p) {
 			header += th.HeaderMeta.Render("  " + p.ID)
 		}
 		header += th.HeaderMeta.Render(fmt.Sprintf("  %d open", m.openCurrent()))
@@ -991,47 +1076,25 @@ func (m *Model) View() string {
 		header += th.HeaderMeta.Render("  (showing closed)")
 	}
 
-	listW, detailW := m.threadPanes()
-	bodyH := m.bodyHeight()
-	var left, detail string
-	if listW > 0 {
-		left = m.listView(m.list)
-		if th.Panes {
-			left = m.box("threads", left, listW, bodyH-m.warningHeight(), true)
-		}
-		if box := m.warningBox(listW); box != "" {
-			left = lipgloss.JoinVertical(lipgloss.Left, box, left)
-		}
-	}
-	if detailW > 0 {
-		// The viewport is sized to the frame's interior (see syncDetail),
-		// not the frame; wrapping at the outer width and then squeezing
-		// produced ragged lines.
-		detail = m.detail.View()
-		if th.Panes {
-			detail = m.box(m.detailTitle(), detail, detailW, bodyH, false)
-		} else {
-			detail = lipgloss.NewStyle().PaddingLeft(1).Render(detail)
-		}
-	}
 	var body string
-	switch {
-	case detailW == 0:
-		body = left
-	case listW == 0:
-		body = detail
-	default:
-		body = lipgloss.JoinHorizontal(lipgloss.Top,
-			lipgloss.NewStyle().Width(listW).Render(left), " ", detail)
+	if m.reading {
+		body = m.readerView()
+	} else {
+		body = m.threadListView()
+		if box := m.warningBox(m.width); box != "" {
+			body = lipgloss.JoinVertical(lipgloss.Left, box, body)
+		}
 	}
 
-	keys := []string{"a: add", "A: add+edit", "c: comment", "e: edit", "d/D: done", "x/%: abandon",
-		"m: move", "!: closed", "p/[/]: project", filterHint(m.list), "?: help", "q: quit"}
-	switch {
-	case m.reading && m.width < minDetailWidth:
-		keys = append([]string{"j/k: thread", "↑↓: scroll", "esc: close"}, keys...)
-	case detailW == 0:
-		keys = append([]string{"enter: read"}, keys...)
+	// The footer names the keys for the everyday work; the rest are in
+	// the help, and the footer is cut off on narrow terminals anyway.
+	var keys []string
+	if m.reading {
+		keys = []string{"esc: back", "j/k: thread", "y: copy id", "c: comment", "x/%: abandon",
+			"d/D: done", "e: edit", "?: more keys"}
+	} else {
+		keys = []string{"enter: read", filterHint(m.list), "y: copy id", "c: comment", "x/%: abandon",
+			"d/D: done", "a: add", "p: project", "?: more keys"}
 	}
 	footer := m.footerKeys(keys...)
 	switch m.mode {
@@ -1039,6 +1102,8 @@ func (m *Model) View() string {
 		footer = th.Prompt.Render(m.input.View()) + th.Footer.Render("   (enter: save, esc: cancel)")
 	case modeNote:
 		footer = th.Prompt.Render(m.input.View()) + th.Footer.Render("   (enter: apply, esc: cancel)")
+	case modeRename:
+		footer = th.Prompt.Render(m.input.View()) + th.Footer.Render("   (enter: save, esc: cancel)")
 	case modeComment:
 		footer = th.Prompt.Render("comment on "+thread.Suffix(m.commenting)+":") +
 			th.Footer.Render("   (enter: save, ctrl-j: new line, esc: keep as draft)") +
@@ -1051,18 +1116,10 @@ func (m *Model) View() string {
 // the emoji block proper, so its two-cell width is agreed on everywhere.
 const headerGlyph = " \U0001F9F5 "
 
-// box frames content as a titled pane, styled for focus or not.
-func (m *Model) box(title, content string, width, height int, focused bool) string {
-	th := m.theme
-	edge := th.PaneStyle
-	if focused {
-		edge = th.FocusStyle
-	}
-	titleStyle := th.PaneTitle
-	if th.TitleInBorderColor {
-		titleStyle = edge
-	}
-	return titledBox(title, content, width, height, th.PaneBorder, edge, titleStyle, th.PanePadding)
+// showID reports whether p's id is worth showing beside its name: when
+// the name is the one lt would have picked, the id only repeats it.
+func showID(p *store.Project) bool {
+	return p.Name != "" && p.Name != store.DefaultName(p.ID)
 }
 
 // listView renders a list without the blank line the component leaves
@@ -1094,23 +1151,13 @@ func (m *Model) listView(l list.Model) string {
 // highlighted project's open threads on the right.
 func (m *Model) viewPicker() string {
 	th := m.theme
-	listW, bodyH := m.listWidth(), m.bodyHeight()
+	listW := m.pickerWidth()
 
-	left := m.listView(m.plist)
-	if th.Panes {
-		left = m.box("projects", left, listW, bodyH, true)
-	}
-	body := left
+	body := m.listView(m.plist)
 	if m.width >= minDetailWidth {
-		detailW := m.width - listW - 1
-		var right string
-		if th.Panes {
-			right = m.viewPickerPreview(detailW - 2 - th.PanePadding)
-			right = m.box("threads", right, detailW, bodyH, false)
-		} else {
-			right = m.viewPickerPreview(detailW)
-		}
-		body = lipgloss.JoinHorizontal(lipgloss.Top, lipgloss.NewStyle().Width(listW).Render(left), " ", right)
+		previewW := m.width - listW - paneGap
+		body = lipgloss.JoinHorizontal(lipgloss.Top,
+			lipgloss.NewStyle().Width(listW+paneGap).Render(body), m.viewPickerPreview(previewW))
 	}
 
 	header := th.Header.Render(headerGlyph+"Loose Threads") + th.HeaderMeta.Render(fmt.Sprintf("  %d projects", len(m.projects)))
@@ -1131,7 +1178,7 @@ func (m *Model) viewPickerPreview(width int) string {
 	th := m.theme
 	var b strings.Builder
 	b.WriteString(th.DetailTitle.Render(it.p.DisplayName()))
-	if it.p.Name != "" {
+	if showID(it.p) {
 		b.WriteString(th.Meta.Render("  " + it.p.ID))
 	}
 	b.WriteString(th.Meta.Render(fmt.Sprintf("  %d open", it.open)))
@@ -1146,11 +1193,7 @@ func (m *Model) viewPickerPreview(width int) string {
 		line := th.Normal.Render(t.Title()) + th.Meta.Render("  "+thread.Suffix(t.ID))
 		b.WriteString(truncate(line, width) + "\n")
 	}
-	pad := 1
-	if th.Panes {
-		pad = 0
-	}
-	return lipgloss.NewStyle().Width(width).PaddingLeft(pad).Render(b.String())
+	return lipgloss.NewStyle().Width(width).Render(b.String())
 }
 
 // filterHint is the footer's filter key: how to start one, or how to
@@ -1182,7 +1225,7 @@ func (m *Model) frame(header, body, footer string) string {
 	// Only the footer's first line is replaced or prefixed, so that a
 	// multi-line footer like the comment box keeps its height.
 	first, rest, multi := strings.Cut(footer, "\n")
-	prompting := m.mode == modeAdd || m.mode == modeNote || m.mode == modeComment
+	prompting := m.mode == modeAdd || m.mode == modeNote || m.mode == modeComment || m.mode == modeRename
 	if m.err != nil {
 		first = th.Error.Render(m.err.Error())
 	} else if m.status != "" && !prompting {
@@ -1204,11 +1247,11 @@ func (m *Model) frame(header, body, footer string) string {
 var helpSections = [][2]string{
 	{"", "Moving around"},
 	{"j / k", "move"},
-	{"↓ / ↑", "scroll detail (move, if none shown)"},
-	{"pgdn / pgup, space", "page the detail pane"},
-	{"home / end", "top / bottom of the detail pane"},
-	{"enter", "open the reader (narrow terminals)"},
-	{"esc", "close the reader"},
+	{"↓ / ↑", "move; in the reader, scroll"},
+	{"pgdn / pgup", "page; in the reader, space too"},
+	{"home / end", "first / last; top / bottom in the reader"},
+	{"enter, →", "read the thread"},
+	{"esc, ←", "back to the list"},
 	{"g / G", "first / last"},
 	{"/", "filter by title"},
 	{"ctrl-/", "clear the filter"},
@@ -1220,10 +1263,12 @@ var helpSections = [][2]string{
 	{"A", "add and open in $EDITOR"},
 	{"c", "add a comment"},
 	{"e", "open in $EDITOR"},
+	{"R", "rename (retitle)"},
 	{"d", "mark done (again to reopen)"},
 	{"x", "mark abandoned (again to reopen)"},
 	{"D / %", "the same, after asking why"},
 	{"m", "move to another project"},
+	{"y", "copy the id to the clipboard"},
 
 	{"", "The view"},
 	{"!", "show / hide closed threads"},
@@ -1261,25 +1306,14 @@ func (m *Model) viewHelp() string {
 	keys := b.String()
 	notes := th.Meta.Render(helpNotes)
 
-	bodyH := m.bodyHeight()
 	var body string
-	if m.width >= minDetailWidth {
-		// Keys on the left, notes on the right, like the other views.
-		listW := m.listWidth()
-		noteW := m.width - listW - 1
-		left, right := keys, notes
-		if th.Panes {
-			left = m.box("keys", keys, listW, bodyH, true)
-			right = m.box("about", lipgloss.NewStyle().Width(noteW-2-th.PanePadding).Render(notes), noteW, bodyH, false)
-		} else {
-			right = lipgloss.NewStyle().Width(noteW).PaddingLeft(1).Render(notes)
-		}
-		body = lipgloss.JoinHorizontal(lipgloss.Top, lipgloss.NewStyle().Width(listW).Render(left), " ", right)
+	if keysW := lipgloss.Width(keys); m.width >= keysW+paneGap+40 {
+		noteW := min(m.width-keysW-paneGap, 72)
+		body = lipgloss.JoinHorizontal(lipgloss.Top,
+			lipgloss.NewStyle().Width(keysW+paneGap).Render(keys),
+			lipgloss.NewStyle().Width(noteW).Render(notes))
 	} else {
 		body = keys + "\n" + lipgloss.NewStyle().Width(m.width).Render(notes)
-		if th.Panes {
-			body = m.box("help", body, m.width, bodyH, true)
-		}
 	}
 
 	header := th.Header.Render(headerGlyph+"help") + th.HeaderMeta.Render("  lt browse")
@@ -1313,53 +1347,14 @@ type threadItem struct{ t *thread.Thread }
 
 func (i threadItem) FilterValue() string { return i.t.Title() }
 
-type threadDelegate struct{ m *Model }
+// threadDelegate satisfies the list component, which never draws with
+// it: threadListView draws the thread list.
+type threadDelegate struct{}
 
-func (threadDelegate) Height() int                         { return 1 }
-func (threadDelegate) Spacing() int                        { return 0 }
-func (threadDelegate) Update(tea.Msg, *list.Model) tea.Cmd { return nil }
-func (d threadDelegate) Render(w io.Writer, l list.Model, index int, item list.Item) {
-	it, ok := item.(threadItem)
-	if !ok {
-		return
-	}
-	th := d.m.theme
-	t := it.t
-	sel := index == l.Index()
-
-	glyph := " "
-	switch t.State {
-	case thread.Done:
-		glyph = th.DoneStyle.Render(th.DoneGlyph)
-	case thread.Abandoned:
-		glyph = th.AbandonStyle.Render(th.AbandonGlyph)
-	}
-
-	cursor := strings.Repeat(" ", lipgloss.Width(th.Cursor))
-	if sel {
-		cursor = th.CursorStyle.Render(th.Cursor)
-	}
-
-	width := l.Width()
-	meta := "  " + thread.Suffix(t.ID)
-	prefix := lipgloss.Width(cursor) + lipgloss.Width(glyph) + 1
-	title := elide(t.Title(), width-prefix-lipgloss.Width(meta))
-	var line string
-	switch {
-	case !t.IsOpen():
-		line = th.Closed.Render(title) + th.Meta.Render(meta)
-	case sel:
-		line = th.Selected.Render(title) + th.SelectedMeta.Render(meta)
-	default:
-		line = th.Normal.Render(title) + th.Meta.Render(meta)
-	}
-	line = cursor + glyph + " " + line
-	line = truncate(line, width)
-	if sel && th.FullRow {
-		line = th.RowBackground.Width(width).Render(line)
-	}
-	fmt.Fprint(w, line)
-}
+func (threadDelegate) Height() int                                  { return 1 }
+func (threadDelegate) Spacing() int                                 { return 0 }
+func (threadDelegate) Update(tea.Msg, *list.Model) tea.Cmd          { return nil }
+func (threadDelegate) Render(io.Writer, list.Model, int, list.Item) {}
 
 type projectItem struct {
 	p       *store.Project
@@ -1394,18 +1389,32 @@ func (d projectDelegate) Render(w io.Writer, l list.Model, index int, item list.
 	} else {
 		line = th.Normal.Render(count + name)
 	}
-	if it.p.Name != "" {
-		line += th.Meta.Render("  " + it.p.ID)
-	}
-	if it.p.Collection != "" && it.p.Collection != store.LocalCollection {
-		line += th.Meta.Render("  [" + it.p.Collection + "]")
-	}
+	line += th.Meta.Render(projectMeta(it.p))
 	line = cursor + line
 	line = truncate(line, l.Width())
 	if sel && th.FullRow {
 		line = th.RowBackground.Width(l.Width()).Render(line)
 	}
 	fmt.Fprint(w, line)
+}
+
+// projectMeta is what follows a project's name in the picker: its id if
+// that says something the name does not, and its collection if synced.
+func projectMeta(p *store.Project) string {
+	var s string
+	if showID(p) {
+		s += "  " + p.ID
+	}
+	if p.Collection != "" && p.Collection != store.LocalCollection {
+		s += "  [" + p.Collection + "]"
+	}
+	return s
+}
+
+// projectRowWidth is how wide p's row in the picker is, untruncated.
+func (m *Model) projectRowWidth(p *store.Project) int {
+	return lipgloss.Width(m.theme.Cursor) + len("0000 ") +
+		lipgloss.Width(p.DisplayName()) + lipgloss.Width(projectMeta(p))
 }
 
 // Run starts the program on the terminal.

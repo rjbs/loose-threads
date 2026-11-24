@@ -208,3 +208,30 @@ func TestNewID(t *testing.T) {
 		t.Errorf("only %d distinct ids in 50 draws", len(seen))
 	}
 }
+
+// checkSetTitle retitles a thread with the given body, and checks the
+// resulting body, or that it failed (when wantBody is "").
+func checkSetTitle(t *testing.T, name, body, title, wantBody string) {
+	t.Helper()
+	th := &Thread{Body: body}
+	err := th.SetTitle(title)
+	switch {
+	case wantBody == "" && err == nil:
+		t.Errorf("%s: no error; body %q", name, th.Body)
+	case wantBody == "":
+	case err != nil:
+		t.Errorf("%s: %v", name, err)
+	case th.Body != wantBody:
+		t.Errorf("%s: body %q, want %q", name, th.Body, wantBody)
+	}
+}
+
+func TestSetTitle(t *testing.T) {
+	checkSetTitle(t, "title only", "Old\n", "New", "New\n")
+	checkSetTitle(t, "body kept", "Old\n\nThe body.\n", "New", "New\n\nThe body.\n")
+	checkSetTitle(t, "leading blank lines kept", "\n\nOld\nmore\n", "New", "\n\nNew\nmore\n")
+	checkSetTitle(t, "trimmed", "Old\n", "  New  ", "New\n")
+	checkSetTitle(t, "empty body", "", "New", "New\n")
+	checkSetTitle(t, "blank refused", "Old\n", "   ", "")
+	checkSetTitle(t, "two lines refused", "Old\n", "New\nline", "")
+}

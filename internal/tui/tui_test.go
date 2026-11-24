@@ -72,6 +72,8 @@ func press(m *Model, keys ...string) tea.Cmd {
 			msg = tea.KeyMsg{Type: tea.KeyEsc}
 		case "down":
 			msg = tea.KeyMsg{Type: tea.KeyDown}
+		case "backspace":
+			msg = tea.KeyMsg{Type: tea.KeyBackspace}
 		case "ctrl+j":
 			msg = tea.KeyMsg{Type: tea.KeyCtrlJ}
 		case "alt+enter":
@@ -109,6 +111,17 @@ func checkView(t *testing.T, name string, m *Model, wantAll []string, wantNone [
 	}
 }
 
+// checkRow asserts that the list has a row for the thread titled title,
+// marked with glyph (a state's glyph, or " " for open) before its id.
+func checkRow(t *testing.T, name string, m *Model, title, glyph string) {
+	t.Helper()
+	row := regexp.MustCompile(regexp.QuoteMeta(glyph) + ` [a-z0-9]{4,6} +` + regexp.QuoteMeta(title) + `\s`)
+	v := stripANSI(m.View())
+	if !row.MatchString(v) {
+		t.Errorf("%s: no row for %q marked %q:\n%s", name, title, glyph, v)
+	}
+}
+
 func checkState(t *testing.T, name string, s *store.Store, project, title string, want thread.State) {
 	t.Helper()
 	p, err := s.LookupProject(project)
@@ -132,6 +145,42 @@ const (
 	projB = "github.com/rjbs/beta"
 )
 
+// nameA and nameB are the names the projects get, which is all the
+// browser shows of them unless renamed.
+var (
+	nameA = store.DefaultName(projA)
+	nameB = store.DefaultName(projB)
+)
+
+// checkHeader renames projA to name (unless empty), and checks the
+// header for the strings in wantAll and not those in wantNone.
+func checkHeader(t *testing.T, name string, rename string, wantAll, wantNone []string) {
+	t.Helper()
+	m, s := newModel(t, projA, fixture{projA, "One", thread.Open})
+	if rename != "" {
+		if err := s.RenameProject(projA, rename); err != nil {
+			t.Fatal(err)
+		}
+		m.Update(tickMsg{})
+	}
+	header, _, _ := strings.Cut(stripANSI(m.View()), "\n")
+	for _, w := range wantAll {
+		if !strings.Contains(header, w) {
+			t.Errorf("%s: header %q lacks %q", name, header, w)
+		}
+	}
+	for _, w := range wantNone {
+		if strings.Contains(header, w) {
+			t.Errorf("%s: header %q should not contain %q", name, header, w)
+		}
+	}
+}
+
+func TestHeaderShowsIDOnlyWhenRenamed(t *testing.T) {
+	checkHeader(t, "default name", "", []string{nameA}, []string{projA})
+	checkHeader(t, "renamed", "Alpha Project", []string{"Alpha Project", projA}, nil)
+}
+
 func TestListAndDetail(t *testing.T) {
 	m, _ := newModel(t, projA,
 		fixture{projA, "Alpha one", thread.Open},
@@ -140,11 +189,14 @@ func TestListAndDetail(t *testing.T) {
 		fixture{projB, "Beta one", thread.Open},
 	)
 	checkView(t, "initial", m,
-		[]string{projA, "Alpha one", "Alpha two", "body of Alpha one", "state:   open"},
-		[]string{"Alpha closed", "Beta one"})
+		[]string{nameA, "Alpha one", "Alpha two", "body of Alpha one"},
+		[]string{"Alpha closed", "Beta one", "body of Alpha two"})
 
+	press(m, "enter")
+	checkView(t, "reading", m, []string{"body of Alpha one", "· open · created"}, []string{"Alpha two"})
 	press(m, "j")
 	checkView(t, "moved down", m, []string{"body of Alpha two"}, []string{"body of Alpha one"})
+	press(m, "esc")
 
 	press(m, "!")
 	checkView(t, "show closed", m, []string{"Alpha closed", "(showing closed)"}, nil)
@@ -209,7 +261,7 @@ func TestAdd(t *testing.T) {
 	typeText(m, "Brand new: item")
 	press(m, "enter")
 	checkState(t, "created", s, projA, "Brand new: item", thread.Open)
-	checkView(t, "selected after add", m, []string{"added ", "origin:  human"}, nil)
+	checkView(t, "selected after add", m, []string{"added "}, nil)
 	if got := m.selected().Title(); got != "Brand new: item" {
 		t.Errorf("selected %q after add", got)
 	}
@@ -248,16 +300,16 @@ func TestProjectSwitching(t *testing.T) {
 		fixture{projB, "Beta two", thread.Done},
 	)
 	press(m, "]")
-	checkView(t, "next project", m, []string{projB, "Beta one"}, []string{"Alpha one", "Beta two"})
+	checkView(t, "next project", m, []string{nameB, "Beta one"}, []string{"Alpha one", "Beta two"})
 	press(m, "]")
-	checkView(t, "wraps", m, []string{projA}, nil)
+	checkView(t, "wraps", m, []string{nameA}, nil)
 	press(m, "[")
-	checkView(t, "previous", m, []string{projB}, nil)
+	checkView(t, "previous", m, []string{nameB}, nil)
 
 	press(m, "p")
 	checkView(t, "picker", m, []string{"projects", "1    " + store.DefaultName(projA), "1    " + store.DefaultName(projB)}, nil)
 	press(m, "k", "enter")
-	checkView(t, "picked", m, []string{projA, "Alpha one"}, nil)
+	checkView(t, "picked", m, []string{nameA, "Alpha one"}, nil)
 }
 
 func TestMoveThread(t *testing.T) {
@@ -281,7 +333,7 @@ func TestMoveThread(t *testing.T) {
 
 	press(m, "m", "j", "enter")
 	checkState(t, "moved", s, projB, "Alpha one", thread.Open)
-	checkView(t, "gone from alpha", m, []string{"moved to " + store.DefaultName(projB), "Alpha two", projA}, []string{"Alpha one"})
+	checkView(t, "gone from alpha", m, []string{"moved to " + store.DefaultName(projB), "Alpha two", nameA}, []string{"Alpha one"})
 	if m.mode != modeThreads {
 		t.Errorf("mode %d after move, want threads", m.mode)
 	}
@@ -298,7 +350,7 @@ func TestMoveThread(t *testing.T) {
 func TestPathIdentityWarning(t *testing.T) {
 	m, _ := newModel(t, "/Users/someone/code/thing", fixture{"/Users/someone/code/thing", "One", thread.Open})
 	checkView(t, "path warning", m, []string{warningGlyph + " project identified by path alone", "One"}, nil)
-	if got, want := m.list.Height(), m.bodyHeight()-3-frameRows(m); got != want {
+	if got, want := m.list.Height(), m.bodyHeight()-3; got != want {
 		t.Errorf("list height %d with a one-line warning box, want %d", got, want)
 	}
 	press(m, "p")
@@ -307,17 +359,9 @@ func TestPathIdentityWarning(t *testing.T) {
 
 	m2, _ := newModel(t, projA, fixture{projA, "One", thread.Open})
 	checkView(t, "remote identity has no warning", m2, nil, []string{"path alone", warningGlyph})
-	if got, want := m2.list.Height(), m2.bodyHeight()-frameRows(m2); got != want {
+	if got, want := m2.list.Height(), m2.bodyHeight(); got != want {
 		t.Errorf("list height %d without warnings, want %d", got, want)
 	}
-}
-
-// frameRows is how many rows a framed theme spends on the list's border.
-func frameRows(m *Model) int {
-	if m.theme.Panes {
-		return 2
-	}
-	return 0
 }
 
 // stripANSI removes color escapes so widths can be measured.
@@ -431,10 +475,11 @@ func TestLiveUpdates(t *testing.T) {
 
 	externalSetState(t, s, projA, added, thread.Done)
 	tickOnce(m)
-	checkView(t, "externally closed lingers, struck", m, []string{"✓ Added elsewhere", "1 open"}, nil)
+	checkView(t, "externally closed lingers, struck", m, []string{"1 open"}, nil)
+	checkRow(t, "externally closed lingers, struck", m, "Added elsewhere", "✓")
 
 	tickOnce(m)
-	checkView(t, "still lingers on a quiet poll", m, []string{"✓ Added elsewhere"}, nil)
+	checkRow(t, "still lingers on a quiet poll", m, "Added elsewhere", "✓")
 
 	press(m, "ctrl+r")
 	checkView(t, "hard refresh hides it", m, []string{"Original"}, []string{"Added elsewhere"})
@@ -463,7 +508,8 @@ func TestLocalCloseHidesImmediately(t *testing.T) {
 		}
 	}
 	tickOnce(m)
-	checkView(t, "other's close lingers", m, []string{"✓ Two", "0 open"}, nil)
+	checkView(t, "other's close lingers", m, []string{"0 open"}, nil)
+	checkRow(t, "other's close lingers", m, "Two", "✓")
 }
 
 func TestProjectSwitchResetsSticky(t *testing.T) {
@@ -475,10 +521,10 @@ func TestProjectSwitchResetsSticky(t *testing.T) {
 	ths, _ := s.Threads(p)
 	externalSetState(t, s, projA, ths[0], thread.Done)
 	tickOnce(m)
-	checkView(t, "lingers", m, []string{"✓ Alpha one"}, nil)
+	checkRow(t, "lingers", m, "Alpha one", "✓")
 
 	press(m, "]", "[")
-	checkView(t, "gone after leaving and returning", m, []string{projA}, []string{"Alpha one"})
+	checkView(t, "gone after leaving and returning", m, []string{nameA}, []string{"Alpha one"})
 }
 
 // Filtering.
@@ -517,9 +563,9 @@ func TestFilter(t *testing.T) {
 	checkFilter(t, "project switch clears", append(applied, "]", "["), all, []string{"Filter:"})
 	checkFilter(t, "picker clears", append(applied, "p", "esc"), all, []string{"Filter:"})
 	checkFilter(t, "picker filter", []string{"p", "/", "b", "enter"},
-		[]string{projB, "Filter: b"}, []string{"1    " + projA})
+		[]string{nameB, "Filter: b"}, []string{"1    " + nameA})
 	checkFilter(t, "picker filter cleared on leaving", []string{"p", "/", "b", "enter", "esc", "p"},
-		[]string{projA, projB}, []string{"Filter:"})
+		[]string{nameA, nameB}, []string{"Filter:"})
 }
 
 func TestFilterSurvivesReload(t *testing.T) {
@@ -558,7 +604,8 @@ func TestElide(t *testing.T) {
 }
 
 // checkIDShown asserts that, in every theme at the given width, a thread
-// with the given title has its id visible after an elided title.
+// with the given title has a row with its id, then the start of its title,
+// and then, after the title is elided, its age.
 func checkIDShown(t *testing.T, name string, width int, title string) {
 	t.Helper()
 	for _, theme := range ThemeNames() {
@@ -566,22 +613,24 @@ func checkIDShown(t *testing.T, name string, width int, title string) {
 		th, _ := LookupTheme(theme)
 		m.SetTheme(th)
 		m.Update(tea.WindowSizeMsg{Width: width, Height: 20})
-		want := "…  " + thread.Suffix(m.selected().ID)
-		if v := stripANSI(m.View()); !strings.Contains(v, want) {
-			t.Errorf("%s (%s @%d): view lacks %q:\n%s", name, theme, width, want, v)
+		v := stripANSI(m.View())
+		for _, want := range []string{thread.Suffix(m.selected().ID) + "  " + title[:10], "…  0m"} {
+			if !strings.Contains(v, want) {
+				t.Errorf("%s (%s @%d): view lacks %q:\n%s", name, theme, width, want, v)
+			}
 		}
 	}
 }
 
 func TestLongTitleKeepsID(t *testing.T) {
 	long := "A thread title " + strings.Repeat("that goes on ", 20)
-	checkIDShown(t, "narrow, list only", 60, long)
-	checkIDShown(t, "wide, beside detail", 120, long)
+	checkIDShown(t, "narrow", 60, long)
+	checkIDShown(t, "wide", 120, long)
 }
 
-// checkComment seeds one thread titled "Topic", presses keys, and asserts
+// checkBodyAfter seeds one thread titled "Topic", presses keys, and asserts
 // the thread's stored body afterward.
-func checkComment(t *testing.T, name string, keys []string, wantBody string) {
+func checkBodyAfter(t *testing.T, name string, keys []string, wantBody string) {
 	t.Helper()
 	m, s := newModel(t, projA, fixture{projA, "Topic", thread.Open})
 	press(m, keys...)
@@ -602,18 +651,18 @@ func TestComment(t *testing.T) {
 	const orig = "Topic\n\nbody of Topic\n"
 	const hdr = "\n**2026-09-04 12:00 (human):**\n"
 
-	checkComment(t, "one line", []string{"c", "a remark", "enter"},
+	checkBodyAfter(t, "one line", []string{"c", "a remark", "enter"},
 		orig+hdr+"a remark\n")
-	checkComment(t, "ctrl-j and alt-enter make new lines",
+	checkBodyAfter(t, "ctrl-j and alt-enter make new lines",
 		[]string{"c", "one", "ctrl+j", "two", "alt+enter", "three", "enter"},
 		orig+hdr+"one\ntwo\nthree\n")
-	checkComment(t, "list keys are just text", []string{"c", "j", "k", "d", "enter"},
+	checkBodyAfter(t, "list keys are just text", []string{"c", "j", "k", "d", "enter"},
 		orig+hdr+"jkd\n")
-	checkComment(t, "esc changes nothing", []string{"c", "a remark", "esc"}, orig)
-	checkComment(t, "blank enter changes nothing", []string{"c", "  ", "enter"}, orig)
-	checkComment(t, "esc keeps a draft", []string{"c", "kept", "esc", "c", " more", "enter"},
+	checkBodyAfter(t, "esc changes nothing", []string{"c", "a remark", "esc"}, orig)
+	checkBodyAfter(t, "blank enter changes nothing", []string{"c", "  ", "enter"}, orig)
+	checkBodyAfter(t, "esc keeps a draft", []string{"c", "kept", "esc", "c", " more", "enter"},
 		orig+hdr+"kept more\n")
-	checkComment(t, "a saved comment leaves no draft",
+	checkBodyAfter(t, "a saved comment leaves no draft",
 		[]string{"c", "first", "enter", "c", "second", "enter"},
 		orig+hdr+"first\n"+hdr+"second\n")
 }
@@ -683,43 +732,35 @@ func checkReader(t *testing.T, name string, width int, keys []string, wantAll, w
 }
 
 func TestReader(t *testing.T) {
-	// Wide: the detail pane is always there, and the arrows scroll it.
-	checkReader(t, "wide shows detail", 120, nil,
-		[]string{"First", "Second", "line01"}, []string{"enter: read"})
-	checkReader(t, "down scrolls", 120, downs(12),
-		[]string{"line04", "First"}, []string{"line01"})
-	checkReader(t, "end goes to the bottom", 120, []string{"end"},
-		[]string{"line60"}, []string{"line01"})
-	checkReader(t, "home goes back to the top", 120, []string{"end", "home"},
-		[]string{"line01"}, []string{"line60"})
-	checkReader(t, "space pages", 120, []string{" "},
-		nil, []string{"line01"})
-	checkReader(t, "j changes thread", 120, []string{"end", "j"},
-		[]string{"body of Second"}, []string{"line60"})
-	checkReader(t, "and back starts at the top", 120, []string{"end", "j", "k"},
-		[]string{"line01"}, []string{"line60"})
-	checkReader(t, "enter does not edit", 120, []string{"enter"},
-		[]string{"line01"}, nil)
-
-	// Narrow: hidden until enter, then beside the list.
-	checkReader(t, "narrow hides detail", 80, nil,
-		[]string{"First", "Second", "enter: read"}, []string{"line01"})
-	checkReader(t, "narrow down moves the list", 80, []string{"down", "enter"},
-		[]string{"body of Second"}, nil)
-	checkReader(t, "enter opens the reader", 80, []string{"enter"},
-		[]string{"First", "Second", "line01", "esc: close"}, nil)
-	checkReader(t, "down scrolls the reader", 80, append([]string{"enter"}, downs(12)...),
-		[]string{"line04"}, []string{"line01"})
-	checkReader(t, "j/k move with the reader open", 80, []string{"enter", "j"},
-		[]string{"body of Second"}, nil)
-	checkReader(t, "esc closes the reader", 80, []string{"enter", "esc"},
-		[]string{"First", "enter: read"}, []string{"line01"})
-
-	// Very narrow: the reader takes the whole width.
-	checkReader(t, "very narrow reader is full width", 60, []string{"enter"},
-		[]string{"line01", "id:      2026-09-04-"}, []string{"Second"})
-	checkReader(t, "j still changes thread", 60, []string{"enter", "j"},
-		[]string{"body of Second"}, []string{"line01"})
+	for _, w := range []int{60, 120} {
+		at := func(name string) string { return fmt.Sprintf("%s @%d", name, w) }
+		checkReader(t, at("list only"), w, nil,
+			[]string{"First", "Second", "enter: read"}, []string{"esc: back"})
+		checkReader(t, at("down moves the list"), w, []string{"down", "enter"},
+			[]string{"body of Second"}, nil)
+		checkReader(t, at("enter opens the reader"), w, []string{"enter"},
+			[]string{"First", "line01", "esc: back"}, []string{"Second", "enter: read"})
+		checkReader(t, at("right opens the reader"), w, []string{"right"},
+			[]string{"line01"}, []string{"Second"})
+		checkReader(t, at("down scrolls"), w, append([]string{"enter"}, downs(12)...),
+			[]string{"line07", "First"}, []string{"line01"})
+		checkReader(t, at("end goes to the bottom"), w, []string{"enter", "end"},
+			[]string{"line60", "First", "100%"}, []string{"line01"})
+		checkReader(t, at("home goes back to the top"), w, []string{"enter", "end", "home"},
+			[]string{"line01"}, []string{"line60"})
+		checkReader(t, at("space pages"), w, []string{"enter", " "},
+			nil, []string{"line01"})
+		checkReader(t, at("j changes thread"), w, []string{"enter", "end", "j"},
+			[]string{"body of Second"}, []string{"line60"})
+		checkReader(t, at("and back starts at the top"), w, []string{"enter", "end", "j", "k"},
+			[]string{"line01"}, []string{"line60"})
+		checkReader(t, at("esc closes the reader"), w, []string{"enter", "esc"},
+			[]string{"First", "Second", "enter: read"}, []string{"esc: back"})
+		checkReader(t, at("left closes the reader"), w, []string{"enter", "left"},
+			[]string{"First", "Second", "enter: read"}, []string{"esc: back"})
+		checkReader(t, at("closing returns to the list"), w, []string{"enter", "x"},
+			[]string{"Second", "enter: read"}, []string{"esc: back"})
+	}
 }
 
 func TestReaderMarkdown(t *testing.T) {
@@ -729,9 +770,258 @@ func TestReaderMarkdown(t *testing.T) {
 			"- an item\n- another\n\n"+
 			"**2026-11-08 14:05 (human):**\nA comment.\n\n"+
 			"**2026-11-08 15:00 (agent):**\nAnother.\n")
+	press(m, "enter")
 	checkView(t, "rendered", m,
 		[]string{"Some bold text and code.", "• an item", "• another",
 			"── 2026-11-08 14:05 · human ──", "A comment.",
 			"── 2026-11-08 15:00 · agent ──", "Another."},
 		[]string{"**", "`", "(human):"})
+}
+
+func checkAgo(t *testing.T, d time.Duration, want string) {
+	t.Helper()
+	if got := ago(d); got != want {
+		t.Errorf("ago(%v) = %q, want %q", d, got, want)
+	}
+}
+
+func TestAgo(t *testing.T) {
+	day := 24 * time.Hour
+	checkAgo(t, -time.Minute, "0m")
+	checkAgo(t, 59*time.Minute, "59m")
+	checkAgo(t, 47*time.Hour, "47h")
+	checkAgo(t, 2*day, "2d")
+	checkAgo(t, 59*day, "59d")
+	checkAgo(t, 60*day, "2mo")
+	checkAgo(t, 700*day, "23mo")
+	checkAgo(t, 800*day, "2y")
+}
+
+// checkExpansion seeds one thread titled "Topic" with the given body,
+// at a width of 60, and checks the lines shown below its row.
+func checkExpansion(t *testing.T, name, body string, want []string) {
+	t.Helper()
+	// Comment headers are in local time; pin it so ages come out the same
+	// everywhere.
+	defer func(l *time.Location) { time.Local = l }(time.Local)
+	time.Local = time.UTC
+	m, s := newModel(t, projA, fixture{projA, "Topic", thread.Open})
+	setBody(t, m, s, projA, "Topic", body)
+	m.Update(tea.WindowSizeMsg{Width: 60, Height: 20})
+	got := m.expansion(m.selected())
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("%s: expansion\n%q\nwant\n%q", name, got, want)
+	}
+}
+
+func TestExpansion(t *testing.T) {
+	checkExpansion(t, "no body", "", []string{"created 2026-09-04"})
+	checkExpansion(t, "short body", "Just this.\n", []string{"created 2026-09-04", "Just this."})
+	checkExpansion(t, "markup dropped, lines joined", "Some **bold** and `code`,\n- and a list\n",
+		[]string{"created 2026-09-04", "Some bold and code, and a list"})
+	checkExpansion(t, "long body elided",
+		strings.Repeat("word ", 40),
+		[]string{"created 2026-09-04",
+			"word word word word word word word word word",
+			"word word word word word word word word word …"})
+	checkExpansion(t, "comments counted, not previewed",
+		"The body.\n\n**2026-09-01 10:00 (human):**\nA comment.\n\n**2026-09-02 12:00 (agent):**\nAnother.\n",
+		[]string{"created 2026-09-04 · 2 comments, last 2d ago", "The body."})
+}
+
+func TestListScrollsToSelection(t *testing.T) {
+	var fs []fixture
+	for i := 1; i <= 20; i++ {
+		fs = append(fs, fixture{projA, fmt.Sprintf("Thread %02d", i), thread.Open})
+	}
+	m, _ := newModel(t, projA, fs...)
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 12})
+	checkView(t, "top", m, []string{"Thread 01", "body of Thread 01"}, []string{"Thread 12"})
+	press(m, downs(15)...)
+	checkView(t, "scrolled", m, []string{"Thread 16", "body of Thread 16"}, []string{"Thread 01"})
+	press(m, "G")
+	checkView(t, "bottom", m, []string{"Thread 20", "body of Thread 20"}, []string{"Thread 05"})
+	press(m, "g")
+	checkView(t, "back to top", m, []string{"Thread 01", "body of Thread 01"}, []string{"Thread 20"})
+}
+
+// checkCopy seeds two threads, presses keys, and checks what was copied
+// (the index of the thread whose id it should be, or -1 for nothing) and
+// that the view shows wantView.
+func checkCopy(t *testing.T, name string, keys []string, want int, wantView string) {
+	t.Helper()
+	m, s := newModel(t, projA, fixture{projA, "One", thread.Open}, fixture{projA, "Two", thread.Open})
+	var copied []string
+	m.copy = func(s string) error { copied = append(copied, s); return nil }
+	press(m, keys...)
+	p, _ := s.LookupProject(projA)
+	ths, _ := s.Threads(p)
+	var wantCopied []string
+	if want >= 0 {
+		wantCopied = []string{ths[want].ID}
+	}
+	if fmt.Sprint(copied) != fmt.Sprint(wantCopied) {
+		t.Errorf("%s: copied %q, want %q", name, copied, wantCopied)
+	}
+	checkView(t, name, m, []string{wantView}, nil)
+}
+
+func TestCopyID(t *testing.T) {
+	checkCopy(t, "from the list", []string{"y"}, 0, "copied 2026-09-04-")
+	checkCopy(t, "after moving", []string{"j", "y"}, 1, "copied 2026-09-05-")
+	checkCopy(t, "from the reader", []string{"j", "enter", "y"}, 1, "copied 2026-09-05-")
+	checkCopy(t, "y in a comment is text", []string{"c", "y"}, -1, "comment on")
+}
+
+func TestRename(t *testing.T) {
+	const orig = "Topic\n\nbody of Topic\n"
+	checkBodyAfter(t, "appended to", []string{"R", ": more", "enter"}, "Topic: more\n\nbody of Topic\n")
+	checkBodyAfter(t, "replaced", append(append([]string{"R"}, backspaces(5)...), "area: new", "enter"),
+		"area: new\n\nbody of Topic\n")
+	checkBodyAfter(t, "esc changes nothing", []string{"R", "xyz", "esc"}, orig)
+	checkBodyAfter(t, "blank changes nothing", append(append([]string{"R"}, backspaces(5)...), "enter"), orig)
+	checkBodyAfter(t, "from the reader", []string{"enter", "R", "!", "enter"}, "Topic!\n\nbody of Topic\n")
+	checkBodyAfter(t, "list keys are just text", []string{"R", "jkdx", "enter"}, "Topicjkdx\n\nbody of Topic\n")
+}
+
+func backspaces(n int) []string {
+	keys := make([]string, n)
+	for i := range keys {
+		keys[i] = "backspace"
+	}
+	return keys
+}
+
+func checkWrap(t *testing.T, name, s string, width int, want ...string) {
+	t.Helper()
+	if got := wrapRendered(s, width); got != strings.Join(want, "\n") {
+		t.Errorf("%s: wrapped to %d\n%s\nwant\n%s", name, width, got, strings.Join(want, "\n"))
+	}
+}
+
+func TestWrapRendered(t *testing.T) {
+	checkWrap(t, "short lines alone", "one\n\ntwo", 10, "one", "", "two")
+	checkWrap(t, "breaks at spaces, not hyphens", "run lt list -scope all now", 16,
+		"run lt list", "-scope all now")
+	checkWrap(t, "trailing padding ignored", "fits     ", 4, "fits")
+	checkWrap(t, "bullet hangs", "• an item that wraps", 12, "• an item", "  that wraps")
+	checkWrap(t, "nested bullet hangs", "  • an item that wraps", 14, "  • an item", "    that wraps")
+	checkWrap(t, "numbered item hangs", "1. an item that wraps", 13, "1. an item", "   that wraps")
+	checkWrap(t, "quote bar repeats", "│ quoted words here", 10, "│ quoted", "│ words", "│ here")
+	checkWrap(t, "long word cut", "a abcdefghij b", 4, "a", "abcd", "efgh", "ij b")
+	checkWrap(t, "styling kept", "\x1b[1mbold words\x1b[0m here", 10,
+		"\x1b[1mbold words\x1b[0m", "here")
+}
+
+// The body that showed the old wrapping's faults: one paragraph, with
+// options like "-scope" and "-project" in it.
+const optionsBody = "A project in the local collection never syncs, so once abandoned it lingers in the cache forever: it shows in the browser's project picker and 'lt list -scope all', and unlike the old Markdown store there is no directory to rm. Idea: a command like 'lt drop-project -project ID' that deletes a local project and its threads, limited to local at first (in a synced collection, deleting destroys it for every machine and client, a much larger blast radius), and requiring an explicit -project ID since a path-identified project's directory is likely gone.\n"
+
+func TestReaderWrapsWithinWidth(t *testing.T) {
+	m, _ := newModel(t, projA)
+	for w := 40; w <= 200; w++ {
+		lines := strings.Split(stripANSI(m.renderBody(optionsBody, w)), "\n")
+		words := 0
+		for _, l := range lines {
+			if lipgloss.Width(l) > w {
+				t.Errorf("@%d: line is %d wide: %q", w, lipgloss.Width(l), l)
+			}
+			if strings.HasSuffix(l, " -") || strings.HasPrefix(l, "scope") {
+				t.Errorf("@%d: an option is split: %q", w, l)
+			}
+			words += len(strings.Fields(l))
+		}
+		if want := len(strings.Fields(optionsBody)); words != want {
+			t.Errorf("@%d: %d words, want %d", w, words, want)
+		}
+	}
+}
+
+// checkSplit splits md and checks the parts, each written as its text,
+// prefixed with "T:" for a table.
+func checkSplit(t *testing.T, name, md string, want ...string) {
+	t.Helper()
+	var got []string
+	for _, p := range splitTables(md) {
+		if p.table {
+			got = append(got, "T:"+p.text)
+		} else {
+			got = append(got, p.text)
+		}
+	}
+	if fmt.Sprintf("%q", got) != fmt.Sprintf("%q", want) {
+		t.Errorf("%s: parts\n%q\nwant\n%q", name, got, want)
+	}
+}
+
+func TestSplitTables(t *testing.T) {
+	const table = "| a | b |\n|---|---|\n| 1 | 2 |\n"
+	checkSplit(t, "no table", "Just prose.\n", "Just prose.\n")
+	checkSplit(t, "between prose", "Before.\n\n"+table+"\nAfter.\n",
+		"Before.\n\n", "T:"+table, "\nAfter.\n")
+	checkSplit(t, "at the end, no newline", "Before.\n\n"+strings.TrimSuffix(table, "\n"),
+		"Before.\n\n", "T:"+strings.TrimSuffix(table, "\n"), "")
+	checkSplit(t, "two tables", table+"\n"+table,
+		"", "T:"+table, "\n", "T:"+table, "")
+	checkSplit(t, "in a code block, not a table", "```\n"+table+"```\n", "```\n"+table+"```\n")
+}
+
+func TestWideTableStaysWhole(t *testing.T) {
+	m, _ := newModel(t, projA)
+	md := "A paragraph first.\n\n| name | what it does |\n|---|---|\n" +
+		"| sync | pulls and pushes every collection the config names, in one request each |\n" +
+		"| rehome | moves threads |\n"
+	out := stripANSI(m.renderBody(md, 50))
+	for _, l := range strings.Split(out, "\n") {
+		if lipgloss.Width(l) > 50 {
+			t.Errorf("line is %d wide: %q", lipgloss.Width(l), l)
+		}
+		if strings.Contains(l, "─") && strings.Trim(l, "─┼ ") != "" {
+			t.Errorf("rule line holds more than the rule: %q", l)
+		}
+	}
+	if !strings.Contains(out, "A paragraph first.\n\n name ") {
+		t.Errorf("table is not one blank line below the prose:\n%s", out)
+	}
+	for _, want := range []string{"A paragraph first.", " sync ", " rehome │ moves threads"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("rendered table lacks %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestTextWidthCapped(t *testing.T) {
+	m, _ := newModel(t, projA)
+	md := optionsBody + "\n| name | what it does |\n|---|---|\n| sync | " +
+		strings.Repeat("pulls and pushes ", 8) + "|\n\n" +
+		"**2026-11-08 14:05 (human):**\nA comment.\n"
+	widest, widestTable := 0, 0
+	for _, l := range strings.Split(stripANSI(m.renderBody(md, 200)), "\n") {
+		if strings.ContainsAny(l, "│┼") {
+			widestTable = max(widestTable, lipgloss.Width(l))
+		} else {
+			widest = max(widest, lipgloss.Width(l))
+		}
+	}
+	if widest > maxTextWidth || widest < maxTextWidth-10 {
+		t.Errorf("prose and dividers are %d wide at most, want just under %d", widest, maxTextWidth)
+	}
+	if widestTable <= maxTextWidth {
+		t.Errorf("table is %d wide at most, want it wider than %d", widestTable, maxTextWidth)
+	}
+}
+
+func checkCreatedBy(t *testing.T, origin thread.Origin, want string) {
+	t.Helper()
+	th := &thread.Thread{Created: now.Local(), Origin: origin}
+	if got := createdBy(th, "2006-01-02"); got != want {
+		t.Errorf("createdBy with origin %q = %q, want %q", origin, got, want)
+	}
+}
+
+func TestCreatedBy(t *testing.T) {
+	day := now.Local().Format("2006-01-02")
+	checkCreatedBy(t, thread.OriginAgent, "created "+day+" by agent")
+	checkCreatedBy(t, thread.OriginHuman, "created "+day+" by human")
+	checkCreatedBy(t, "", "created "+day)
 }
