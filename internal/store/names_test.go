@@ -2,6 +2,7 @@ package store
 
 import (
 	"database/sql"
+	"reflect"
 	"regexp"
 	"testing"
 
@@ -143,4 +144,71 @@ func TestApplyProjectDefaults(t *testing.T) {
 	checkProject(t, "plain", s, "github.com/rjbs/plain", "rjbs/plain", DefaultColor("github.com/rjbs/plain"))
 	checkProject(t, "named", s, "github.com/rjbs/named", "Named", DefaultColor("github.com/rjbs/named"))
 	checkProject(t, "chosen", s, "github.com/rjbs/chosen", "Chosen", "red")
+}
+
+// checkFixCase runs FixCase for id and checks the changes it reports.
+func checkFixCase(t *testing.T, s *Store, id string, dryRun bool, want ...CaseChange) {
+	t.Helper()
+	got, err := s.FixCase(id, dryRun)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, want) && (len(got) != 0 || len(want) != 0) {
+		t.Errorf("FixCase(%q) = %v, want %v", id, got, want)
+	}
+}
+
+func TestFixCase(t *testing.T) {
+	const old, id = "github.com/rjbs/Foo-Bar", "github.com/rjbs/foo-bar"
+
+	t.Run("rename in place", func(t *testing.T) {
+		s := newStore(t)
+		addThread(t, s, old, "one")
+		addThread(t, s, old, "two")
+		addThread(t, s, "github.com/rjbs/other", "unrelated")
+		color := project(t, s, old).Color
+
+		checkFixCase(t, s, id, true, CaseChange{old, 2})
+		checkProjects(t, s, "rjbs/Foo-Bar", "rjbs/other")
+
+		checkFixCase(t, s, id, false, CaseChange{old, 2})
+		checkProjects(t, s, "rjbs/foo-bar", "rjbs/other")
+		checkTitles(t, s, id, "one", "two")
+		if got := project(t, s, id).Color; got != color {
+			t.Errorf("color = %s, want it kept as %s", got, color)
+		}
+
+		checkFixCase(t, s, id, false)
+	})
+
+	t.Run("a chosen name is kept", func(t *testing.T) {
+		s := newStore(t)
+		addThread(t, s, old, "one")
+		if err := s.RenameProject(old, "Foo Bar"); err != nil {
+			t.Fatal(err)
+		}
+		checkFixCase(t, s, id, false, CaseChange{old, 1})
+		checkProjects(t, s, "Foo Bar")
+	})
+
+	t.Run("merge into an existing project", func(t *testing.T) {
+		s := newStore(t)
+		addThread(t, s, old, "one")
+		addThread(t, s, id, "two")
+		addThread(t, s, "github.com/RJBS/foo-bar", "three")
+
+		checkFixCase(t, s, id, false, CaseChange{old, 1}, CaseChange{"github.com/RJBS/foo-bar", 1})
+		checkProjects(t, s, "rjbs/foo-bar")
+		checkTitles(t, s, id, "one", "two", "three")
+	})
+
+	t.Run("a collision changes nothing", func(t *testing.T) {
+		s := newStore(t)
+		c := addThread(t, s, old, "one")
+		addThreadWithID(t, s, id, c.ID, "dup\n")
+
+		_, err := s.FixCase(id, false)
+		checkErrorContains(t, "collision", err, "exists in both")
+		checkTitles(t, s, old, "one")
+	})
 }

@@ -147,6 +147,16 @@ projects.  It refuses to move anything if an id would collide, says
 so and exits 0 if there is nothing to move, and errors if the checkout
 still has no remote.
 
+Identities match exactly, so a repository renamed from `rjbs/Foo-Bar`
+to `rjbs/foo-bar` is a different project, and the threads recorded
+under the old spelling are orphaned the same way.  `lt fix-case` looks
+for projects whose ids differ from the current identity only in the
+case of their letters and reports them; with `--really`, it changes
+them.  If no project has the current identity, the old list is kept
+and given it, along with the default name for it if its name was only
+the default for the old one.  If one does, the old list's threads are
+moved into it, as `rehome` would, and the old list is removed.
+
 ## Components
 
 Everything is one Go binary, `lt`, with subcommands.  One language means
@@ -185,6 +195,7 @@ agent if no MCP server is running.  Rough shape:
     lt edit THREAD              # opens $EDITOR; needs a terminal
     lt project-id [DIR] [-v]    # print the derived identity
     lt rehome                   # move path-identified threads under the remote identity
+    lt fix-case [--really]      # rename projects whose ids differ from this one only in case
     lt move-project COLLECTION  # move this project into another collection
     lt rename-project NAME      # set this project's display name
     lt project-defaults [-n]    # default names and colors for older lists
@@ -567,6 +578,9 @@ Moves follow:
   `taskListIds`.
 * `lt rehome` moves every Task into the target project's list and
   destroys the old list.
+* `lt fix-case` changes the project id on the old list, which stays
+  put.  Only when the correctly-cased project already has a list does
+  it move Tasks, as `rehome` does.
 * `lt move-project` (to another collection) is a move between
   accounts: create in the new account and destroy in the old.  `uid`
   keeps identity across it.  `Task/copy` would also do, but nothing

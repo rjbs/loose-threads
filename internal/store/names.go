@@ -127,3 +127,78 @@ func (s *Store) ApplyProjectDefaults(dryRun bool) ([]DefaultsChange, error) {
 	}
 	return changes, s.tx(func(tx *sql.Tx) error { return apply(tx, tx) })
 }
+
+// CaseChange is a project FixCase folded, or would fold, into another.
+type CaseChange struct {
+	From    string // the id the project was recorded under
+	Threads int
+}
+
+// FixCase finds the projects whose ids differ from id only in the case of
+// their letters, and makes them the project id.  If no project has
+// exactly that id, the oldest such list is given it, keeping its place
+// and color, and its name too unless that was only the default for its
+// old id.  Every other such list has its threads moved into that one and
+// is destroyed.  It refuses to change anything if the same thread id is
+// in two of the projects, and with dryRun it changes nothing, only
+// reporting what it would do.
+func (s *Store) FixCase(id string, dryRun bool) ([]CaseChange, error) {
+	var changes []CaseChange
+	apply := func(q queryer, tx *sql.Tx) error {
+		// NOCASE folds only ASCII, which is all a remote's path will have.
+		lists, err := queryRows(q, `type = ? AND project = ? COLLATE NOCASE AND local IS NOT NULL ORDER BY key`, typeTaskList, id)
+		if err != nil {
+			return err
+		}
+		var dest *row
+		var strays []*row
+		seen := map[string]string{}
+		byID := map[string]*CaseChange{}
+		for _, l := range lists {
+			from, _ := l.local[propProject].(string)
+			tasks, err := queryRows(q, `type = ? AND list_key = ? AND local IS NOT NULL`, typeTask, l.key)
+			if err != nil {
+				return err
+			}
+			for _, t := range tasks {
+				uid, _ := t.local["uid"].(string)
+				if other, ok := seen[uid]; ok && other != from {
+					return fmt.Errorf("store: thread %s exists in both %s and %s; nothing changed", uid, other, from)
+				}
+				seen[uid] = from
+			}
+			if from == id {
+				if dest == nil {
+					dest = l
+				}
+				continue
+			}
+			strays = append(strays, l)
+			if byID[from] == nil {
+				changes = append(changes, CaseChange{From: from})
+				byID[from] = &changes[len(changes)-1]
+			}
+			byID[from].Threads += len(tasks)
+		}
+		if tx == nil || len(strays) == 0 {
+			return nil
+		}
+		if dest == nil {
+			dest = strays[0]
+			from, _ := dest.local[propProject].(string)
+			v := patch.Clone(dest.local)
+			v[propProject] = id
+			if name, _ := v["name"].(string); name == "" || name == from || name == DefaultName(from) {
+				v["name"] = DefaultName(id)
+			}
+			if err := setLocal(tx, dest, v); err != nil {
+				return err
+			}
+		}
+		return absorb(tx, strays, dest)
+	}
+	if dryRun {
+		return changes, apply(s.db, nil)
+	}
+	return changes, s.tx(func(tx *sql.Tx) error { return apply(tx, tx) })
+}
