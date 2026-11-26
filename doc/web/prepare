@@ -1,0 +1,28 @@
+#!/usr/bin/env perl
+use v5.36;
+
+# The "Using it" page of the site is the README.  This copies it in, with a
+# title of its own in place of the project's name, and with each link to a
+# file in the repository, which a reader of the site could not follow,
+# pointed at that file on GitHub.
+#
+#   doc/web/prepare
+
+use FindBin qw($Bin);
+
+my $REPO = 'https://github.com/rjbs/loose-threads/blob/main';
+
+open my $in,  '<:encoding(UTF-8)', "$Bin/../../README.md"
+  or die "can't read README.md: $!";
+open my $out, '>:encoding(UTF-8)', "$Bin/docs/using.md"
+  or die "can't write doc/web/docs/using.md: $!";
+
+my $text = do { local $/; <$in> };
+
+$text =~ s{\A# Loose Threads\n}{# Using Loose Threads\n}
+  or die "README.md no longer begins with the heading this expects\n";
+
+$text =~ s{\]\((?![a-z][a-z0-9+.-]*:|#|/)([^)\s]+)\)}{]($REPO/$1)}g;
+
+print {$out} $text;
+close $out or die "error writing doc/web/docs/using.md: $!";
