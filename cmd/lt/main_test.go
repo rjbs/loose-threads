@@ -203,6 +203,19 @@ func TestRehome(t *testing.T) {
 	w.check("only one project remains", 0, `(?s)^github\.com/rjbs/testrepo\n.*Early`, "list", "-scope", "all")
 }
 
+func TestFixCase(t *testing.T) {
+	w := newWorld(t)
+	const old = "github.com/rjbs/TestRepo"
+	w.check("add under the old spelling", 0, idPat, "add", "-project", old, "Thing")
+	w.check("thread invisible", 0, `^$`, "list")
+	w.check("dry run", 0, `(?s)^github\.com/rjbs/TestRepo -> github\.com/rjbs/testrepo \(1 threads\)\n.*--really`, "fix-case")
+	w.check("dry run changed nothing", 0, `^$`, "list")
+	w.check("really", 0, `^github\.com/rjbs/TestRepo -> github\.com/rjbs/testrepo \(1 threads\)\n$`, "fix-case", "--really")
+	w.check("thread visible", 0, `Thing`, "list")
+	w.check("again", 0, `nothing to do`, "fix-case", "--really")
+	w.check("takes no arguments", 1, `takes no arguments`, "fix-case", "x")
+}
+
 func TestRouting(t *testing.T) {
 	w := newWorld(t)
 	os.MkdirAll(w.store, 0o755)

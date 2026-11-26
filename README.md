@@ -88,8 +88,8 @@ The token is a secret, so keep `config.yaml` readable only by you.
     lt project-defaults -n      # what default names and colors would fill in
 
 Writes start a sync in the background (`lt add`, `done`, `abandon`,
-`reopen`, `append`, `edit`, `move-project`, `rehome`, `rename-project`,
-`project-defaults`, the MCP tools, and the browser), so a
+`reopen`, `append`, `edit`, `move-project`, `rehome`, `fix-case`,
+`rename-project`, `project-defaults`, the MCP tools, and the browser), so a
 thread is on the server within seconds of being recorded.  The
 SessionStart hook starts a sync without waiting for it, and the
 browser syncs every minute.  Set `LOOSETHREADS_NO_SYNC=1` to sync only
@@ -121,6 +121,8 @@ is a conflict; the local version wins and `lt sync` says so.
     lt edit 7k2m                # its Markdown form, in $EDITOR, cursor on the title line
     lt project-id -v            # what project is this directory?
     lt rehome                   # after adding a remote: move path-identified threads under it
+    lt fix-case                 # after a remote changed only in case: what would be renamed
+    lt fix-case --really        # ...and rename it
     lt browse                   # the TUI; bare "lt" at a terminal does the same
 
 Flags may follow positional arguments.  Inside a Claude Code session,
