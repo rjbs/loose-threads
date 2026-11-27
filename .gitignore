@@ -2,3 +2,6 @@
 /build/
 /doc/web/site/
 /doc/web/docs/using.md
+
+# Copied in from imprint by its build-site
+/doc/web/docs/imprint.css
