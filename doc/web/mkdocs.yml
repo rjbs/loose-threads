@@ -38,4 +38,4 @@ theme:
 
 nav:
   - Home: index.md
-  - Using it: using.md
+  - Manual: manual.md

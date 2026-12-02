@@ -45,7 +45,7 @@ next, without losing what was set aside on the way.
 
 ## Where to go next
 
-- [Using Loose Threads](using.md): installing it, setting up Claude Code,
+- [The manual](manual.md): installing it, setting up Claude Code,
   syncing, and the commands and keys.
 - [DESIGN.md](https://github.com/rjbs/loose-threads/blob/main/DESIGN.md):
   the design, and the reasoning behind it.
